@@ -5,14 +5,18 @@ import {
   completeOrder,
   computePersonaStats,
   createOrderRecord,
+  evaluateBonusLikes,
   failOrderManually,
   getBaseLikesForDifficulty,
   reconcileOverdueOrders,
+  releaseOrderNow,
   returnOrderToAvailable,
   sortOrders,
+  updateOrderRecord,
 } from '../orderEngine';
 import {
   buildTaiwanDeadlineIso,
+  buildTaiwanStartOfDayIso,
   getTaiwanCalendarDayDiff,
   getTaiwanDateString,
 } from '../taiwanTime';
@@ -48,6 +52,7 @@ describe('Taiwan Time Utilities (Asia/Taipei UTC+8)', () => {
     expect(buildTaiwanDeadlineIso('2026-12-15')).toBe('2026-12-15T23:59:59+08:00');
     expect(buildTaiwanDeadlineIso('2026-12-15', '')).toBe('2026-12-15T23:59:59+08:00');
     expect(buildTaiwanDeadlineIso('2026-12-15', '18:30')).toBe('2026-12-15T18:30:00+08:00');
+    expect(buildTaiwanStartOfDayIso('2026-12-15')).toBe('2026-12-15T00:00:00+08:00');
   });
 
   it('computes calendar day diff in Taiwan timezone across UTC midnight boundary', () => {
@@ -110,7 +115,7 @@ describe('Order creation, lifecycle & overdue reconciliation', () => {
         description: '',
         difficulty: 1,
         isTimed: false,
-        autoAccept: true, // ignored for untimed
+        autoAccept: true,
       },
       3,
       baseTime,
@@ -119,6 +124,64 @@ describe('Order creation, lifecycle & overdue reconciliation', () => {
     expect(untimed.status).toBe('available');
     expect(untimed.autoAccept).toBe(false);
     expect(untimed.deadlineAt).toBeNull();
+  });
+
+  it('creates future scheduled order (even with autoAccept) in scheduled state and releases on time', () => {
+    const scheduledAuto = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '參加婚禮前準備紅包',
+        description: '',
+        difficulty: 5,
+        isTimed: true,
+        autoAccept: true,
+        releaseDate: '2026-12-20',
+        deadlineDate: '2026-12-25',
+      },
+      1,
+      baseTime,
+      'o-sched',
+    );
+    expect(scheduledAuto.status).toBe('scheduled');
+    expect(scheduledAuto.acceptedAt).toBeNull();
+    expect(scheduledAuto.releaseAt).toBe('2026-12-20T00:00:00+08:00');
+
+    // Before releaseAt -> stays scheduled
+    const beforeRelease = reconcileOverdueOrders(
+      [scheduledAuto],
+      new Date('2026-12-19T23:59:00+08:00'),
+    );
+    expect(beforeRelease.orders[0].status).toBe('scheduled');
+
+    // On releaseAt -> autoAccept promotes directly to accepted
+    const onRelease = reconcileOverdueOrders(
+      [scheduledAuto],
+      new Date('2026-12-20T00:05:00+08:00'),
+    );
+    expect(onRelease.changedIds).toEqual(['o-sched']);
+    expect(onRelease.orders[0].status).toBe('accepted');
+    expect(onRelease.orders[0].acceptedAt).toBe('2026-12-20T00:00:00+08:00');
+  });
+
+  it('validates that deadline must be after release date', () => {
+    expect(() =>
+      createOrderRecord(
+        {
+          personaId: 'p1',
+          orderTypeId: 't1',
+          title: '錯誤區間訂單',
+          description: '',
+          difficulty: 2,
+          isTimed: true,
+          autoAccept: false,
+          releaseDate: '2026-12-20',
+          deadlineDate: '2026-12-18',
+        },
+        1,
+        baseTime,
+      ),
+    ).toThrow(/晚於釋出日期/);
   });
 
   it('transitions overdue available -> expired and accepted -> failed without re-accepting returned orders', () => {
@@ -205,24 +268,51 @@ describe('Order creation, lifecycle & overdue reconciliation', () => {
     expect(reconciled.orders[3].status).toBe('available');
   });
 
-  it('supports accept -> return -> accept -> complete with ledger entry, manual fail, and clone draft', () => {
-    const order = createOrderRecord(
+  it('supports edit order, immediate manual release, return, manual fail, complete, and clone draft', () => {
+    const scheduled = createOrderRecord(
       {
         personaId: 'p1',
         orderTypeId: 't1',
-        title: '上架蝦皮新品',
-        description: '拍攝 5 張商品照',
+        title: '未來單初始標題',
+        description: '舊描述',
+        difficulty: 4,
+        isTimed: false,
+        autoAccept: false,
+        releaseDate: '2026-12-20',
+      },
+      9,
+      baseTime,
+      'o-9',
+    );
+    expect(scheduled.status).toBe('scheduled');
+
+    const editedScheduled = updateOrderRecord(
+      scheduled,
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '未來單修改後標題',
+        description: '新描述',
         difficulty: 6,
         isTimed: true,
         autoAccept: false,
-        deadlineDate: '2026-12-20',
+        releaseDate: '2026-12-20',
+        deadlineDate: '2026-12-25',
+        bonusMode: 'early_per_day',
+        bonusPerDay: 20,
       },
-      10,
       baseTime,
-      'o-10',
     );
+    expect(editedScheduled.title).toBe('未來單修改後標題');
+    expect(editedScheduled.baseLikes).toBe(200);
+    expect(editedScheduled.status).toBe('scheduled');
+    expect(editedScheduled.bonusMode).toBe('early_per_day');
+    expect(editedScheduled.bonusPerDay).toBe(20);
 
-    const accepted = acceptOrder(order, new Date('2026-12-11T11:00:00+08:00'));
+    const releasedNow = releaseOrderNow(editedScheduled, baseTime);
+    expect(releasedNow.status).toBe('available');
+
+    const accepted = acceptOrder(releasedNow, new Date('2026-12-11T11:00:00+08:00'));
     expect(accepted.status).toBe('accepted');
 
     const returned = returnOrderToAvailable(accepted);
@@ -230,26 +320,108 @@ describe('Order creation, lifecycle & overdue reconciliation', () => {
     expect(returned.acceptedAt).toBeNull();
 
     const reAccepted = acceptOrder(returned, new Date('2026-12-11T12:00:00+08:00'));
-    const doneTime = new Date('2026-12-12T09:00:00+08:00');
+    // Complete on 2026-12-23 vs deadline 2026-12-25 => 2 early calendar days => +40 bonus
+    const doneTime = new Date('2026-12-23T09:00:00+08:00');
     const { order: completed, ledgerEntry } = completeOrder(reAccepted, doneTime);
 
     expect(completed.status).toBe('completed');
     expect(completed.awardedBaseLikes).toBe(200);
-    expect(completed.awardedBonusLikes).toBe(0);
+    expect(completed.awardedBonusLikes).toBe(40);
     expect(ledgerEntry.baseLikes).toBe(200);
-    expect(ledgerEntry.bonusLikes).toBe(0);
-    expect(ledgerEntry.totalLikes).toBe(200);
+    expect(ledgerEntry.bonusLikes).toBe(40);
+    expect(ledgerEntry.totalLikes).toBe(240);
+
+    expect(() =>
+      updateOrderRecord(completed, {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '不可改',
+        description: '',
+        difficulty: 1,
+        isTimed: false,
+        autoAccept: false,
+      }),
+    ).toThrow();
 
     const manualFailOrder = failOrderManually(reAccepted, doneTime);
     expect(manualFailOrder.status).toBe('failed');
     expect(manualFailOrder.endedAt).toBe(doneTime.toISOString());
 
     const draft = buildCloneDraft(manualFailOrder);
-    expect(draft.title).toBe('上架蝦皮新品');
+    expect(draft.title).toBe('未來單修改後標題');
     expect(draft.difficulty).toBe(6);
-    expect(draft.clonedFromOrderId).toBe('o-10');
+    expect(draft.bonusMode).toBe('early_per_day');
+    expect(draft.bonusPerDay).toBe(20);
+    expect(draft.clonedFromOrderId).toBe('o-9');
+    expect(draft.releaseDate).toBe('');
     expect(draft.deadlineDate).toBe('');
     expect(draft.deadlineTime).toBe('');
+  });
+});
+
+describe('Bonus Likes Engine (Taiwan calendar dates, floor 0, protect base likes)', () => {
+  const baseTime = new Date('2026-12-10T09:00:00+08:00');
+
+  it('computes early_per_day using Taiwan calendar days (even 23:50 before midnight counts 1 day)', () => {
+    const order = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '提早完成任務',
+        description: '',
+        difficulty: 4, // 50 base
+        isTimed: true,
+        autoAccept: true,
+        deadlineDate: '2026-12-15',
+        deadlineTime: '18:00',
+        bonusMode: 'early_per_day',
+        bonusPerDay: 30,
+      },
+      1,
+      baseTime,
+    );
+
+    // Completed at 2026-12-13 23:55+08:00 => 2 Taiwan calendar days before 2026-12-15
+    const evalEarly = evaluateBonusLikes(order, '2026-12-13T23:55:00+08:00');
+    expect(evalEarly.bonusLikes).toBe(60);
+
+    // Completed on deadline date 2026-12-15 01:00+08:00 => 0 early days
+    const evalSameDay = evaluateBonusLikes(order, '2026-12-15T01:00:00+08:00');
+    expect(evalSameDay.bonusLikes).toBe(0);
+  });
+
+  it('computes decay_from_release with N on day 1, N - k*A thereafter, floored at 0 without hurting base likes', () => {
+    const order = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '遞減獎勵任務',
+        description: '',
+        difficulty: 5, // 100 base
+        isTimed: false,
+        autoAccept: false,
+        bonusMode: 'decay_from_release',
+        bonusInitial: 50,
+        bonusDecayPerDay: 15,
+      },
+      2,
+      baseTime,
+    );
+
+    // Day 1 (2026-12-10) -> full 50
+    expect(evaluateBonusLikes(order, '2026-12-10T22:00:00+08:00').bonusLikes).toBe(50);
+    // Day 2 (2026-12-11) -> 50 - 15 = 35
+    expect(evaluateBonusLikes(order, '2026-12-11T08:00:00+08:00').bonusLikes).toBe(35);
+    // Day 4 (2026-12-13, elapsed=3) -> 50 - 45 = 5
+    expect(evaluateBonusLikes(order, '2026-12-13T10:00:00+08:00').bonusLikes).toBe(5);
+    // Day 10 (2026-12-19, elapsed=9) -> floored at 0 (no negative)
+    expect(evaluateBonusLikes(order, '2026-12-19T10:00:00+08:00').bonusLikes).toBe(0);
+
+    const accepted = acceptOrder(order, baseTime);
+    const { ledgerEntry } = completeOrder(accepted, new Date('2026-12-19T10:00:00+08:00'));
+    expect(ledgerEntry.baseLikes).toBe(100);
+    expect(ledgerEntry.bonusLikes).toBe(0);
+    expect(ledgerEntry.totalLikes).toBe(100);
   });
 });
 
@@ -317,7 +489,7 @@ describe('Sorting & Persona Statistics', () => {
     expect(sortOrders([o1, o2, o3], 'endTime', 'desc').map((o) => o.id)).toEqual(['1', '3', '2']);
   });
 
-  it('computes per-persona counts and separated base/bonus likes given', () => {
+  it('computes per-persona counts (including scheduled) and separated base/bonus likes given', () => {
     const personas: Persona[] = [
       {
         id: 'p1',
@@ -329,6 +501,7 @@ describe('Sorting & Persona Statistics', () => {
       },
     ];
     const orders: Order[] = [
+      makeOrder({ id: 'o0', personaId: 'p1', status: 'scheduled' }),
       makeOrder({ id: 'o1', personaId: 'p1', status: 'available' }),
       makeOrder({ id: 'o2', personaId: 'p1', status: 'completed' }),
       makeOrder({ id: 'o3', personaId: 'p1', status: 'failed' }),
@@ -346,6 +519,7 @@ describe('Sorting & Persona Statistics', () => {
     ];
 
     const stats = computePersonaStats(personas, orders, ledger);
+    expect(stats['p1'].counts.scheduled).toBe(1);
     expect(stats['p1'].counts.available).toBe(1);
     expect(stats['p1'].counts.completed).toBe(1);
     expect(stats['p1'].counts.failed).toBe(1);

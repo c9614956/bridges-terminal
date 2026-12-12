@@ -579,6 +579,12 @@ export function PersonasView({
                       </div>
 
                       <div className="persona-mini-stats">
+                        {(stat?.counts.scheduled ?? 0) > 0 && (
+                          <>
+                            <span>待釋出 {stat?.counts.scheduled}</span>
+                            <span>·</span>
+                          </>
+                        )}
                         <span>待接 {stat?.counts.available ?? 0}</span>
                         <span>·</span>
                         <span>進行 {stat?.counts.accepted ?? 0}</span>
@@ -694,8 +700,15 @@ export function PersonasView({
                   </div>
                 </div>
                 <div className="metric-box" style={{ padding: '10px 12px' }}>
-                  <div className="metric-box-label">待承接 / 進行</div>
+                  <div className="metric-box-label">
+                    {selectedStats.counts.scheduled > 0
+                      ? '未釋出 / 待接 / 進行'
+                      : '待承接 / 進行'}
+                  </div>
                   <div className="metric-box-value cyan" style={{ fontSize: 22 }}>
+                    {selectedStats.counts.scheduled > 0
+                      ? `${selectedStats.counts.scheduled} / `
+                      : ''}
                     {selectedStats.counts.available} / {selectedStats.counts.accepted}
                   </div>
                 </div>

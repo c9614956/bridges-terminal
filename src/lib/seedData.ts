@@ -1,5 +1,9 @@
 import type { TerminalSnapshot } from '../types/domain';
-import { buildTaiwanDeadlineIso, getTaiwanDateString } from './taiwanTime';
+import {
+  buildTaiwanDeadlineIso,
+  buildTaiwanStartOfDayIso,
+  getTaiwanDateString,
+} from './taiwanTime';
 
 function addDays(base: Date, days: number): Date {
   return new Date(base.getTime() + days * 86_400_000);
@@ -29,6 +33,8 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
   const futureDate2 = getTaiwanDateString(addDays(now, 2));
   const futureDate4 = getTaiwanDateString(addDays(now, 4));
   const futureDate5 = getTaiwanDateString(addDays(now, 5));
+  const futureDate14 = getTaiwanDateString(addDays(now, 14));
+  const futureDate28 = getTaiwanDateString(addDays(now, 28));
   const pastDate2 = getTaiwanDateString(addDays(now, -2));
   const pastDate1 = getTaiwanDateString(addDays(now, -1));
 
@@ -50,8 +56,8 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       deadlineAt: buildTaiwanDeadlineIso(futureDate4),
       acceptedAt: null,
       endedAt: null,
-      bonusMode: 'none',
-      bonusPerDay: 0,
+      bonusMode: 'early_per_day',
+      bonusPerDay: 25,
       bonusInitial: 0,
       bonusDecayPerDay: 0,
       awardedBaseLikes: 0,
@@ -110,10 +116,10 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       deadlineAt: buildTaiwanDeadlineIso(futureDate2, '20:00'),
       acceptedAt: addHours(now, -30).toISOString(),
       endedAt: null,
-      bonusMode: 'none',
+      bonusMode: 'decay_from_release',
       bonusPerDay: 0,
-      bonusInitial: 0,
-      bonusDecayPerDay: 0,
+      bonusInitial: 60,
+      bonusDecayPerDay: 10,
       awardedBaseLikes: 0,
       awardedBonusLikes: 0,
       seriesId: null,
@@ -140,8 +146,8 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       deadlineAt: buildTaiwanDeadlineIso(futureDate5),
       acceptedAt: addHours(now, -12).toISOString(),
       endedAt: null,
-      bonusMode: 'none',
-      bonusPerDay: 0,
+      bonusMode: 'early_per_day',
+      bonusPerDay: 25,
       bonusInitial: 0,
       bonusDecayPerDay: 0,
       awardedBaseLikes: 0,
@@ -170,12 +176,12 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       deadlineAt: buildTaiwanDeadlineIso(futureDate2),
       acceptedAt: addDays(now, -5).toISOString(),
       endedAt: addDays(now, -3).toISOString(),
-      bonusMode: 'none',
-      bonusPerDay: 0,
+      bonusMode: 'early_per_day',
+      bonusPerDay: 20,
       bonusInitial: 0,
       bonusDecayPerDay: 0,
       awardedBaseLikes: 100,
-      awardedBonusLikes: 0,
+      awardedBonusLikes: 40,
       seriesId: null,
       seriesPosition: null,
       releaseNextOnFailOrExpire: false,
@@ -273,6 +279,36 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       clonedFromOrderId: null,
       currentVersion: 1,
     },
+    {
+      id: 'order-seed-9',
+      orderCode: 'ORD-009',
+      personaId: personaFamilyId,
+      orderTypeId: typeLifeId,
+      title: '參加好友婚禮前準備紅包與服裝',
+      description: '婚宴前兩週才會正式釋出的未來排程訂單，平時預設隱藏。',
+      difficulty: 4,
+      baseLikes: 50,
+      status: 'scheduled',
+      isTimed: true,
+      autoAccept: false,
+      createdAt: addDays(now, -1).toISOString(),
+      releaseAt: buildTaiwanStartOfDayIso(futureDate14),
+      deadlineAt: buildTaiwanDeadlineIso(futureDate28, '12:00'),
+      acceptedAt: null,
+      endedAt: null,
+      bonusMode: 'early_per_day',
+      bonusPerDay: 10,
+      bonusInitial: 0,
+      bonusDecayPerDay: 0,
+      awardedBaseLikes: 0,
+      awardedBonusLikes: 0,
+      seriesId: null,
+      seriesPosition: null,
+      releaseNextOnFailOrExpire: false,
+      recurringRuleId: null,
+      clonedFromOrderId: null,
+      currentVersion: 1,
+    },
   ];
 
   return {
@@ -328,8 +364,8 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
         orderId: 'order-seed-5',
         personaId: personaShopeeId,
         baseLikes: 100,
-        bonusLikes: 0,
-        totalLikes: 100,
+        bonusLikes: 40,
+        totalLikes: 140,
         awardedAt: addDays(now, -3).toISOString(),
       },
       {

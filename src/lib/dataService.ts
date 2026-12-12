@@ -8,6 +8,7 @@ import type {
   Persona,
   TerminalSnapshot,
   Unit,
+  UpdateOrderInput,
 } from '../types/domain';
 import {
   acceptOrder as acceptOrderRule,
@@ -17,7 +18,9 @@ import {
   generateId,
   getNextOrderCodeNumber,
   reconcileOverdueOrders,
+  releaseOrderNow as releaseOrderNowRule,
   returnOrderToAvailable,
+  updateOrderRecord,
 } from './orderEngine';
 import { compressAvatarImage } from './imageUtils';
 import { createSeedSnapshot } from './seedData';
@@ -53,10 +56,16 @@ export interface TerminalDataService {
   updateOrderType(id: string, input: { name: string; color: string }): Promise<OrderType>;
   deleteOrderType(id: string): Promise<void>;
   createOrder(input: CreateOrderInput): Promise<Order>;
+  updateOrder(orderId: string, input: UpdateOrderInput): Promise<Order>;
+  releaseOrderNow(orderId: string): Promise<Order>;
   acceptOrder(orderId: string): Promise<Order>;
   returnOrder(orderId: string): Promise<Order>;
   failOrder(orderId: string): Promise<Order>;
-  completeOrder(orderId: string): Promise<{ order: Order; ledgerEntry: LikesLedgerEntry }>;
+  completeOrder(orderId: string): Promise<{
+    order: Order;
+    ledgerEntry: LikesLedgerEntry;
+    bonusSummary: string;
+  }>;
   reconcileAllOverdue(): Promise<{ orders: Order[]; changedIds: string[] }>;
   resetDemoData?(): Promise<TerminalSnapshot>;
 }
@@ -293,6 +302,30 @@ export class LocalDataService implements TerminalDataService {
     return created;
   }
 
+  async updateOrder(orderId: string, input: UpdateOrderInput): Promise<Order> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const updated = updateOrderRecord(target, input, new Date());
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: snapshot.orders.map((o) => (o.id === orderId ? updated : o)),
+    });
+    return updated;
+  }
+
+  async releaseOrderNow(orderId: string): Promise<Order> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const updated = releaseOrderNowRule(target, new Date());
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: snapshot.orders.map((o) => (o.id === orderId ? updated : o)),
+    });
+    return updated;
+  }
+
   async acceptOrder(orderId: string): Promise<Order> {
     const snapshot = readLocalSnapshot();
     const target = snapshot.orders.find((o) => o.id === orderId);
@@ -331,11 +364,11 @@ export class LocalDataService implements TerminalDataService {
 
   async completeOrder(
     orderId: string,
-  ): Promise<{ order: Order; ledgerEntry: LikesLedgerEntry }> {
+  ): Promise<{ order: Order; ledgerEntry: LikesLedgerEntry; bonusSummary: string }> {
     const snapshot = readLocalSnapshot();
     const target = snapshot.orders.find((o) => o.id === orderId);
     if (!target) throw new Error('找不到指定訂單');
-    const { order, ledgerEntry } = completeOrderRule(target, new Date());
+    const { order, ledgerEntry, bonusSummary } = completeOrderRule(target, new Date());
     const fullEntry: LikesLedgerEntry = {
       id: generateId(),
       ...ledgerEntry,
@@ -345,7 +378,7 @@ export class LocalDataService implements TerminalDataService {
       orders: snapshot.orders.map((o) => (o.id === orderId ? order : o)),
       ledger: [fullEntry, ...snapshot.ledger],
     });
-    return { order, ledgerEntry: fullEntry };
+    return { order, ledgerEntry: fullEntry, bonusSummary };
   }
 
   async reconcileAllOverdue(): Promise<{ orders: Order[]; changedIds: string[] }> {
@@ -555,7 +588,11 @@ export class SupabaseDataService implements TerminalDataService {
         reconciled.changedOrders.map((o) =>
           client
             .from('orders')
-            .update({ status: o.status, ended_at: o.endedAt })
+            .update({
+              status: o.status,
+              accepted_at: o.acceptedAt,
+              ended_at: o.endedAt,
+            })
             .eq('id', o.id),
         ),
       );
@@ -782,6 +819,57 @@ export class SupabaseDataService implements TerminalDataService {
     return mapOrder(data as DbOrderRow);
   }
 
+  async updateOrder(orderId: string, input: UpdateOrderInput): Promise<Order> {
+    const client = this.getClient();
+    const current = await this.fetchOrderById(orderId);
+    const next = updateOrderRecord(current, input, new Date());
+
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        persona_id: next.personaId,
+        order_type_id: next.orderTypeId,
+        title: next.title,
+        description: next.description,
+        difficulty: next.difficulty,
+        base_likes: next.baseLikes,
+        status: next.status,
+        is_timed: next.isTimed,
+        auto_accept: next.autoAccept,
+        release_at: next.releaseAt,
+        deadline_at: next.deadlineAt,
+        accepted_at: next.acceptedAt,
+        bonus_mode: next.bonusMode,
+        bonus_per_day: next.bonusPerDay,
+        bonus_initial: next.bonusInitial,
+        bonus_decay_per_day: next.bonusDecayPerDay,
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '更新訂單失敗');
+    return mapOrder(data as DbOrderRow);
+  }
+
+  async releaseOrderNow(orderId: string): Promise<Order> {
+    const client = this.getClient();
+    const current = await this.fetchOrderById(orderId);
+    const next = releaseOrderNowRule(current, new Date());
+
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        status: next.status,
+        release_at: next.releaseAt,
+        accepted_at: next.acceptedAt,
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '立即釋出訂單失敗');
+    return mapOrder(data as DbOrderRow);
+  }
+
   private async fetchOrderById(orderId: string): Promise<Order> {
     const client = this.getClient();
     const { data, error } = await client
@@ -847,10 +935,10 @@ export class SupabaseDataService implements TerminalDataService {
 
   async completeOrder(
     orderId: string,
-  ): Promise<{ order: Order; ledgerEntry: LikesLedgerEntry }> {
+  ): Promise<{ order: Order; ledgerEntry: LikesLedgerEntry; bonusSummary: string }> {
     const client = this.getClient();
     const current = await this.fetchOrderById(orderId);
-    const { order: next, ledgerEntry } = completeOrderRule(current, new Date());
+    const { order: next, ledgerEntry, bonusSummary } = completeOrderRule(current, new Date());
 
     const { data: orderData, error: orderErr } = await client
       .from('orders')
@@ -882,6 +970,7 @@ export class SupabaseDataService implements TerminalDataService {
     return {
       order: mapOrder(orderData as DbOrderRow),
       ledgerEntry: mapLedger(ledgerData as DbLedgerRow),
+      bonusSummary,
     };
   }
 
@@ -900,7 +989,11 @@ export class SupabaseDataService implements TerminalDataService {
         reconciled.changedOrders.map((o) =>
           client
             .from('orders')
-            .update({ status: o.status, ended_at: o.endedAt })
+            .update({
+              status: o.status,
+              accepted_at: o.acceptedAt,
+              ended_at: o.endedAt,
+            })
             .eq('id', o.id),
         ),
       );

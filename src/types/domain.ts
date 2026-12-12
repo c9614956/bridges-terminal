@@ -13,6 +13,8 @@ export type ActiveBoardStatus =
   | 'failed'
   | 'expired';
 
+export type BoardTabStatus = OrderStatus;
+
 export type BonusMode = 'none' | 'early_per_day' | 'decay_from_release';
 
 export type SortField = 'createdAt' | 'endTime' | 'difficulty';
@@ -94,14 +96,39 @@ export interface CreateOrderInput {
   difficulty: number;
   isTimed: boolean;
   autoAccept: boolean;
+  releaseDate?: string;
   deadlineDate?: string;
   deadlineTime?: string;
+  bonusMode?: BonusMode;
+  bonusPerDay?: number;
+  bonusInitial?: number;
+  bonusDecayPerDay?: number;
   clonedFromOrderId?: string | null;
+}
+
+export type UpdateOrderInput = Omit<CreateOrderInput, 'clonedFromOrderId'>;
+
+export interface BonusEvaluation {
+  bonusLikes: number;
+  summary: string;
+}
+
+export interface SettlementPayload {
+  order: Order;
+  personaName: string;
+  personaUnitName: string;
+  personaAvatarUrl: string | null;
+  baseLikes: number;
+  bonusLikes: number;
+  totalLikes: number;
+  bonusSummary: string;
+  previousTotalLikes: number;
+  newTotalLikes: number;
 }
 
 export interface PersonaStats {
   personaId: string;
-  counts: Record<ActiveBoardStatus, number>;
+  counts: Record<OrderStatus, number>;
   totalOrders: number;
   baseLikesGiven: number;
   bonusLikesGiven: number;

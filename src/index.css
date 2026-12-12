@@ -1037,6 +1037,10 @@ button {
   gap: 8px;
 }
 
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .segment-btn {
   padding: 9px 12px;
   border-radius: var(--radius-sm);
@@ -1047,11 +1051,199 @@ button {
   font-weight: 500;
 }
 
+.segment-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
 .segment-btn.active {
   border-color: var(--accent-cyan);
   background-color: var(--accent-cyan-soft);
   color: var(--accent-cyan);
   font-weight: 600;
+}
+
+/* Future Orders Toggle & Bonus Badges */
+.future-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition: all 0.15s ease;
+}
+
+.future-toggle-btn:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.future-toggle-btn.active {
+  border-color: var(--accent-cyan);
+  background-color: var(--accent-cyan-soft);
+  color: var(--accent-cyan);
+  font-weight: 600;
+}
+
+.bonus-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background-color: rgba(16, 185, 129, 0.13);
+  border: 1px solid rgba(16, 185, 129, 0.36);
+  color: var(--accent-emerald);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.bonus-pill.awarded {
+  background-color: var(--accent-amber-soft);
+  border-color: rgba(245, 158, 11, 0.42);
+  color: var(--accent-amber);
+}
+
+.order-card.status-scheduled {
+  border-left: 3px solid var(--accent-cyan);
+}
+
+.flag-tag.scheduled {
+  color: var(--accent-cyan);
+  background-color: var(--accent-cyan-soft);
+  border-color: rgba(56, 189, 248, 0.35);
+}
+
+.flag-tag.bonus {
+  color: var(--accent-emerald);
+  background-color: rgba(16, 185, 129, 0.12);
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+/* Settlement Feedback Modal & Accelerating Likes Particle Stage */
+.settlement-modal {
+  max-width: 520px;
+}
+
+.settlement-persona-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  margin-bottom: 14px;
+}
+
+.settlement-counter-stage {
+  position: relative;
+  overflow: hidden;
+  text-align: center;
+  padding: 30px 18px 24px;
+  background-color: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  margin-bottom: 14px;
+}
+
+.settlement-counter-eyebrow {
+  position: relative;
+  z-index: 2;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: var(--accent-cyan);
+  margin-bottom: 8px;
+}
+
+.settlement-likes-number {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 46px;
+  font-weight: 800;
+  color: var(--accent-amber);
+  line-height: 1.05;
+  transition: transform 0.2s ease;
+}
+
+.settlement-likes-number.settled {
+  transform: scale(1.06);
+}
+
+.settlement-breakdown {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.settlement-bonus-note {
+  position: relative;
+  z-index: 2;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--accent-emerald);
+}
+
+.settlement-total-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+}
+
+.floating-likes-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.floating-like-particle {
+  position: absolute;
+  bottom: 12px;
+  font-size: 20px;
+  line-height: 1;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation: floatUpLike var(--part-duration, 1200ms) ease-out forwards;
+}
+
+@keyframes floatUpLike {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 0) scale(calc(var(--part-scale, 1) * 0.7));
+  }
+  18% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(calc(-50% + var(--drift-x, 0px)), -150px)
+      scale(calc(var(--part-scale, 1) * 1.15));
+  }
 }
 
 /* Banners, Toasts & Empty States */
@@ -1226,7 +1418,8 @@ button {
 
   .split-grid,
   .form-row-2,
-  .order-list {
+  .order-list,
+  .segmented-3 {
     grid-template-columns: 1fr;
   }
 

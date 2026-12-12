@@ -1,4 +1,4 @@
-import type { ActiveBoardStatus } from '../types/domain';
+import type { ActiveBoardStatus, BonusMode, OrderStatus } from '../types/domain';
 
 export const DIFFICULTY_LIKES: Record<number, number> = {
   1: 5,
@@ -44,12 +44,20 @@ export const ORDER_TYPE_COLOR_PRESETS: string[] = [
 ];
 
 export interface StatusMetaInfo {
-  status: ActiveBoardStatus;
+  status: OrderStatus;
   label: string;
   hudCode: string;
   description: string;
   endTimeLabel: string;
 }
+
+export const SCHEDULED_STATUS_META: StatusMetaInfo = {
+  status: 'scheduled',
+  label: '未來訂單',
+  hudCode: 'SCHEDULED',
+  description: '尚未到達釋出日期的排程訂單（預設隱藏）',
+  endTimeLabel: '預計釋出',
+};
 
 export const STATUS_META: Record<ActiveBoardStatus, StatusMetaInfo> = {
   available: {
@@ -89,6 +97,11 @@ export const STATUS_META: Record<ActiveBoardStatus, StatusMetaInfo> = {
   },
 };
 
+export const ALL_STATUS_META: Record<OrderStatus, StatusMetaInfo> = {
+  scheduled: SCHEDULED_STATUS_META,
+  ...STATUS_META,
+};
+
 export const BOARD_STATUS_ORDER: ActiveBoardStatus[] = [
   'available',
   'accepted',
@@ -96,3 +109,9 @@ export const BOARD_STATUS_ORDER: ActiveBoardStatus[] = [
   'failed',
   'expired',
 ];
+
+export const BONUS_MODE_LABELS: Record<BonusMode, string> = {
+  none: '無額外讚',
+  early_per_day: '提早完成加碼（限時）',
+  decay_from_release: '釋出起算遞減',
+};

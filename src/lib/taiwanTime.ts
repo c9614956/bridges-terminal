@@ -7,6 +7,20 @@ const taiwanDateFormatter = new Intl.DateTimeFormat('en-CA', {
   day: '2-digit',
 });
 
+const taiwanTimeInputFormatter = new Intl.DateTimeFormat('en-GB', {
+  timeZone: TAIWAN_TIMEZONE,
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+const taiwanDateDisplayFormatter = new Intl.DateTimeFormat('zh-TW', {
+  timeZone: TAIWAN_TIMEZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+});
+
 const taiwanDateTimeFormatter = new Intl.DateTimeFormat('zh-TW', {
   timeZone: TAIWAN_TIMEZONE,
   year: 'numeric',
@@ -33,6 +47,17 @@ const taiwanClockFormatter = new Intl.DateTimeFormat('zh-TW', {
  */
 export function getTaiwanDateString(date: Date = new Date()): string {
   return taiwanDateFormatter.format(date);
+}
+
+/**
+ * Builds an ISO-8601 start-of-day timestamp in Taiwan time (00:00:00+08:00).
+ */
+export function buildTaiwanStartOfDayIso(dateStr: string): string {
+  const cleanDate = dateStr.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error(`Invalid Taiwan date format: "${dateStr}"`);
+  }
+  return `${cleanDate}T00:00:00+08:00`;
 }
 
 /**
@@ -64,6 +89,17 @@ export function buildTaiwanDeadlineIso(dateStr: string, timeStr?: string): strin
   return `${cleanDate}T${cleanTime}:00+08:00`;
 }
 
+export function formatTaiwanDate(iso: string | null): string {
+  if (!iso) {
+    return '—';
+  }
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return '—';
+  }
+  return taiwanDateDisplayFormatter.format(parsed);
+}
+
 export function formatTaiwanDateTime(iso: string | null): string {
   if (!iso) {
     return '—';
@@ -79,6 +115,20 @@ export function formatTaiwanClock(date: Date = new Date()): string {
   return taiwanClockFormatter.format(date);
 }
 
+export function extractTaiwanDateInput(iso: string | null): string {
+  if (!iso) return '';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return getTaiwanDateString(parsed);
+}
+
+export function extractTaiwanTimeInput(iso: string | null): string {
+  if (!iso) return '';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return taiwanTimeInputFormatter.format(parsed);
+}
+
 function parseTaiwanDateToEpochDay(dateStr: string): number {
   const [y, m, d] = dateStr.split('-').map(Number);
   return Math.floor(Date.UTC(y, m - 1, d) / 86_400_000);
@@ -92,6 +142,17 @@ export function getTaiwanCalendarDayDiff(fromIso: string, toIso: string): number
   const fromDate = getTaiwanDateString(new Date(fromIso));
   const toDate = getTaiwanDateString(new Date(toIso));
   return parseTaiwanDateToEpochDay(toDate) - parseTaiwanDateToEpochDay(fromDate);
+}
+
+export function formatReleaseCountdown(
+  releaseIso: string,
+  now: Date = new Date(),
+): string {
+  const days = getTaiwanCalendarDayDiff(now.toISOString(), releaseIso);
+  if (days <= 0) {
+    return '今日釋出';
+  }
+  return `距離釋出還有 ${days} 天`;
 }
 
 export interface CountdownHint {

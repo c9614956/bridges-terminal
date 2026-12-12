@@ -1,8 +1,23 @@
 import { useState, type FormEvent } from 'react';
-import { CopyPlus, Tag, X } from 'lucide-react';
-import type { CreateOrderInput, OrderType, Persona, Unit } from '../types/domain';
-import { DIFFICULTY_LEVELS } from '../lib/constants';
-import { buildTaiwanDeadlineIso, getTaiwanDateString } from '../lib/taiwanTime';
+import { CalendarClock, CopyPlus, Edit3, Sparkles, Tag, X } from 'lucide-react';
+import type {
+  BonusMode,
+  CreateOrderInput,
+  Order,
+  OrderType,
+  Persona,
+  Unit,
+  UpdateOrderInput,
+} from '../types/domain';
+import { BONUS_MODE_LABELS, DIFFICULTY_LEVELS } from '../lib/constants';
+import { evaluateBonusLikes } from '../lib/orderEngine';
+import {
+  buildTaiwanDeadlineIso,
+  buildTaiwanStartOfDayIso,
+  extractTaiwanDateInput,
+  extractTaiwanTimeInput,
+  getTaiwanDateString,
+} from '../lib/taiwanTime';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
 
@@ -11,9 +26,11 @@ interface CreateOrderModalProps {
   units: Unit[];
   orderTypes: OrderType[];
   initialDraft: CreateOrderInput | null;
+  editingOrder?: Order | null;
   clonedSourceCode?: string | null;
   onClose: () => void;
   onSubmit: (input: CreateOrderInput) => Promise<void>;
+  onUpdate?: (orderId: string, input: UpdateOrderInput) => Promise<void>;
   onNavigateToPersonas: () => void;
   onBootstrapStarter?: () => Promise<void>;
   onCreateOrderType: (input: { name: string; color: string }) => Promise<OrderType>;
@@ -29,9 +46,11 @@ export function CreateOrderModal({
   units,
   orderTypes,
   initialDraft,
+  editingOrder,
   clonedSourceCode,
   onClose,
   onSubmit,
+  onUpdate,
   onNavigateToPersonas,
   onBootstrapStarter,
   onCreateOrderType,
@@ -39,24 +58,70 @@ export function CreateOrderModal({
   onDeleteOrderType,
 }: CreateOrderModalProps) {
   const unitMap = new Map(units.map((u) => [u.id, u.name]));
+  const isEditing = Boolean(editingOrder);
 
   const [personaId, setPersonaId] = useState(
-    initialDraft?.personaId ?? personas[0]?.id ?? '',
+    editingOrder?.personaId ?? initialDraft?.personaId ?? personas[0]?.id ?? '',
   );
   const [orderTypeId, setOrderTypeId] = useState(
-    initialDraft?.orderTypeId ?? orderTypes[0]?.id ?? '',
+    editingOrder?.orderTypeId ??
+      initialDraft?.orderTypeId ??
+      orderTypes[0]?.id ??
+      '',
   );
-  const [title, setTitle] = useState(initialDraft?.title ?? '');
-  const [description, setDescription] = useState(initialDraft?.description ?? '');
-  const [difficulty, setDifficulty] = useState(initialDraft?.difficulty ?? 3);
-  const [isTimed, setIsTimed] = useState(initialDraft?.isTimed ?? false);
-  const [autoAccept, setAutoAccept] = useState(initialDraft?.autoAccept ?? false);
+  const [title, setTitle] = useState(
+    editingOrder?.title ?? initialDraft?.title ?? '',
+  );
+  const [description, setDescription] = useState(
+    editingOrder?.description ?? initialDraft?.description ?? '',
+  );
+  const [difficulty, setDifficulty] = useState(
+    editingOrder?.difficulty ?? initialDraft?.difficulty ?? 3,
+  );
+  const [isTimed, setIsTimed] = useState(
+    editingOrder?.isTimed ?? initialDraft?.isTimed ?? false,
+  );
+  const [autoAccept, setAutoAccept] = useState(
+    editingOrder?.autoAccept ?? initialDraft?.autoAccept ?? false,
+  );
   const [deadlineDate, setDeadlineDate] = useState(
-    initialDraft?.deadlineDate ?? '',
+    editingOrder
+      ? extractTaiwanDateInput(editingOrder.deadlineAt)
+      : (initialDraft?.deadlineDate ?? ''),
   );
   const [deadlineTime, setDeadlineTime] = useState(
-    initialDraft?.deadlineTime ?? '',
+    editingOrder
+      ? extractTaiwanTimeInput(editingOrder.deadlineAt)
+      : (initialDraft?.deadlineTime ?? ''),
   );
+  const [useScheduledRelease, setUseScheduledRelease] = useState(
+    editingOrder
+      ? editingOrder.status === 'scheduled' && Boolean(editingOrder.releaseAt)
+      : Boolean(initialDraft?.releaseDate),
+  );
+  const [releaseDate, setReleaseDate] = useState(() => {
+    if (editingOrder?.status === 'scheduled' && editingOrder.releaseAt) {
+      return extractTaiwanDateInput(editingOrder.releaseAt);
+    }
+    if (initialDraft?.releaseDate) {
+      return initialDraft.releaseDate;
+    }
+    return '';
+  });
+  const [bonusMode, setBonusMode] = useState<BonusMode>(
+    editingOrder?.bonusMode ?? initialDraft?.bonusMode ?? 'none',
+  );
+  const [bonusPerDayInput, setBonusPerDayInput] = useState(
+    String(editingOrder?.bonusPerDay ?? initialDraft?.bonusPerDay ?? 5),
+  );
+  const [bonusInitialInput, setBonusInitialInput] = useState(
+    String(editingOrder?.bonusInitial ?? initialDraft?.bonusInitial ?? 30),
+  );
+  const [bonusDecayInput, setBonusDecayInput] = useState(
+    String(editingOrder?.bonusDecayPerDay ?? initialDraft?.bonusDecayPerDay ?? 5),
+  );
+  const [renderNowIso] = useState(() => new Date().toISOString());
+
   const [submitting, setSubmitting] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
   const [showTypeDrawer, setShowTypeDrawer] = useState(false);
@@ -77,6 +142,16 @@ export function CreateOrderModal({
     }
     if (!nextTimed) {
       setAutoAccept(false);
+      if (bonusMode === 'early_per_day') {
+        setBonusMode('none');
+      }
+    }
+  }
+
+  function handleToggleScheduledRelease(scheduled: boolean) {
+    setUseScheduledRelease(scheduled);
+    if (scheduled && !releaseDate) {
+      setReleaseDate(getTaiwanDateString(new Date(Date.now() + 86_400_000)));
     }
   }
 
@@ -97,6 +172,22 @@ export function CreateOrderModal({
       return;
     }
 
+    let resolvedReleaseDate: string | undefined;
+    if (useScheduledRelease) {
+      if (!releaseDate) {
+        setError('請選擇預定釋出日期（台灣時間）');
+        return;
+      }
+      resolvedReleaseDate = releaseDate;
+    } else if (
+      editingOrder &&
+      editingOrder.status !== 'scheduled' &&
+      editingOrder.releaseAt
+    ) {
+      // Preserve historical release anchor on already-released orders for decay calculation
+      resolvedReleaseDate = extractTaiwanDateInput(editingOrder.releaseAt);
+    }
+
     if (isTimed) {
       if (!deadlineDate) {
         setError('限時訂單請設定截止日期（台灣時間）');
@@ -108,33 +199,103 @@ export function CreateOrderModal({
           setError('截止時間不可早於或等於目前時間，請重新選擇未來的日期時間');
           return;
         }
+        if (resolvedReleaseDate) {
+          const releaseIso = buildTaiwanStartOfDayIso(resolvedReleaseDate);
+          if (new Date(deadlineIso).getTime() <= new Date(releaseIso).getTime()) {
+            setError('截止時間必須晚於釋出日期');
+            return;
+          }
+        }
       } catch {
         setError('截止日期或時間格式不正確');
         return;
       }
     }
 
+    const parsedPerDay = Math.max(0, Math.floor(Number(bonusPerDayInput) || 0));
+    const parsedInitial = Math.max(0, Math.floor(Number(bonusInitialInput) || 0));
+    const parsedDecay = Math.max(0, Math.floor(Number(bonusDecayInput) || 0));
+
+    if (bonusMode === 'early_per_day') {
+      if (!isTimed) {
+        setError('「提早完成加碼」僅適用於限時訂單');
+        return;
+      }
+      if (parsedPerDay <= 0) {
+        setError('請輸入大於 0 的每日提早加碼讚數');
+        return;
+      }
+    }
+
+    if (bonusMode === 'decay_from_release' && parsedInitial <= 0) {
+      setError('請輸入大於 0 的首日額外獎勵讚數');
+      return;
+    }
+
+    const payload: CreateOrderInput = {
+      personaId: effectivePersonaId,
+      orderTypeId: effectiveOrderTypeId,
+      title: title.trim(),
+      description: description.trim(),
+      difficulty,
+      isTimed,
+      autoAccept: isTimed ? autoAccept : false,
+      deadlineDate: isTimed ? deadlineDate : undefined,
+      deadlineTime: isTimed ? deadlineTime : undefined,
+      releaseDate: resolvedReleaseDate,
+      bonusMode,
+      bonusPerDay: bonusMode === 'early_per_day' ? parsedPerDay : 0,
+      bonusInitial: bonusMode === 'decay_from_release' ? parsedInitial : 0,
+      bonusDecayPerDay: bonusMode === 'decay_from_release' ? parsedDecay : 0,
+      clonedFromOrderId: initialDraft?.clonedFromOrderId ?? null,
+    };
+
     setSubmitting(true);
     try {
-      await onSubmit({
-        personaId: effectivePersonaId,
-        orderTypeId: effectiveOrderTypeId,
-        title: title.trim(),
-        description: description.trim(),
-        difficulty,
-        isTimed,
-        autoAccept: isTimed ? autoAccept : false,
-        deadlineDate: isTimed ? deadlineDate : undefined,
-        deadlineTime: isTimed ? deadlineTime : undefined,
-        clonedFromOrderId: initialDraft?.clonedFromOrderId ?? null,
-      });
+      if (editingOrder && onUpdate) {
+        await onUpdate(editingOrder.id, payload);
+      } else {
+        await onSubmit(payload);
+      }
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '開立訂單失敗');
+      setError(
+        err instanceof Error
+          ? err.message
+          : isEditing
+            ? '更新訂單失敗'
+            : '開立訂單失敗',
+      );
     } finally {
       setSubmitting(false);
     }
   }
+
+  const parsedPreviewPerDay = Math.max(0, Math.floor(Number(bonusPerDayInput) || 0));
+  const parsedPreviewInitial = Math.max(0, Math.floor(Number(bonusInitialInput) || 0));
+  const parsedPreviewDecay = Math.max(0, Math.floor(Number(bonusDecayInput) || 0));
+  const previewEval =
+    bonusMode === 'none'
+      ? null
+      : evaluateBonusLikes(
+          {
+            bonusMode,
+            bonusPerDay: parsedPreviewPerDay,
+            bonusInitial: parsedPreviewInitial,
+            bonusDecayPerDay: parsedPreviewDecay,
+            releaseAt:
+              useScheduledRelease && releaseDate
+                ? buildTaiwanStartOfDayIso(releaseDate)
+                : null,
+            createdAt: editingOrder?.createdAt ?? renderNowIso,
+            deadlineAt:
+              isTimed && deadlineDate
+                ? buildTaiwanDeadlineIso(deadlineDate, deadlineTime)
+                : null,
+            isTimed,
+          },
+          renderNowIso,
+        );
 
   return (
     <div
@@ -146,9 +307,15 @@ export function CreateOrderModal({
       <div className="modal-dialog">
         <div className="modal-header">
           <div>
-            <div className="page-eyebrow">NEW DELIVERY ORDER</div>
+            <div className="page-eyebrow">
+              {isEditing ? 'EDIT DELIVERY ORDER' : 'NEW DELIVERY ORDER'}
+            </div>
             <h2 id="create-order-modal-title" className="modal-title">
-              {initialDraft?.clonedFromOrderId ? '複製並重發新訂單' : '開立配送訂單'}
+              {isEditing
+                ? `編輯配送訂單 ${editingOrder?.orderCode ?? ''}`
+                : initialDraft?.clonedFromOrderId
+                  ? '複製並重發新訂單'
+                  : '開立配送訂單'}
             </h2>
           </div>
           <button
@@ -162,7 +329,16 @@ export function CreateOrderModal({
           </button>
         </div>
 
-        {initialDraft?.clonedFromOrderId && (
+        {isEditing && editingOrder && (
+          <div className="banner amber" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'center' }}>
+            <Edit3 size={16} style={{ flexShrink: 0 }} />
+            <span>
+              正在修改 <strong>{editingOrder.orderCode}</strong>，儲存後將立即同步更新訂單內容與獎勵規則。
+            </span>
+          </div>
+        )}
+
+        {!isEditing && initialDraft?.clonedFromOrderId && (
           <div className="banner amber" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'center' }}>
             <CopyPlus size={16} style={{ flexShrink: 0 }} />
             <span>
@@ -456,6 +632,156 @@ export function CreateOrderModal({
               </div>
             )}
 
+            {/* Release Date Scheduling */}
+            <div>
+              <span className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <CalendarClock size={14} style={{ color: 'var(--accent-cyan)' }} />
+                釋出排程設定
+              </span>
+              <div className="segmented">
+                <button
+                  type="button"
+                  id="release-mode-now"
+                  className={`segment-btn ${!useScheduledRelease ? 'active' : ''}`}
+                  onClick={() => handleToggleScheduledRelease(false)}
+                >
+                  立即釋出
+                </button>
+                <button
+                  type="button"
+                  id="release-mode-scheduled"
+                  className={`segment-btn ${useScheduledRelease ? 'active' : ''}`}
+                  disabled={editingOrder?.status === 'accepted'}
+                  onClick={() => handleToggleScheduledRelease(true)}
+                >
+                  指定未來釋出日
+                </button>
+              </div>
+              {editingOrder?.status === 'accepted' && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                  此訂單目前已承接進行中；若需延後排程請先退回待承接再編輯。
+                </div>
+              )}
+              {useScheduledRelease && (
+                <div
+                  className="panel"
+                  style={{ padding: 14, backgroundColor: 'var(--bg-elevated)', marginTop: 10 }}
+                >
+                  <label className="field-label" htmlFor="order-release-date">
+                    預定釋出日期（台灣時間 00:00 自動釋出）
+                  </label>
+                  <input
+                    id="order-release-date"
+                    type="date"
+                    className="input-control"
+                    value={releaseDate}
+                    onChange={(e) => setReleaseDate(e.target.value)}
+                  />
+                  <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                    未到釋出日期前將隱藏於「未來訂單」，需開啟「顯示未來訂單」才看得到（也可手動提前立即釋出）。
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Bonus Likes Rules */}
+            <div>
+              <span className="field-label" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Sparkles size={14} style={{ color: 'var(--accent-emerald)' }} />
+                額外獎勵讚規則（選填，絕不倒扣基本讚）
+              </span>
+              <div className="segmented segmented-3">
+                {(['none', 'early_per_day', 'decay_from_release'] as const).map((modeKey) => {
+                  const disabled = modeKey === 'early_per_day' && !isTimed;
+                  return (
+                    <button
+                      key={modeKey}
+                      type="button"
+                      id={`bonus-mode-${modeKey}`}
+                      className={`segment-btn ${bonusMode === modeKey ? 'active' : ''}`}
+                      disabled={disabled}
+                      onClick={() => setBonusMode(modeKey)}
+                    >
+                      {BONUS_MODE_LABELS[modeKey]}
+                    </button>
+                  );
+                })}
+              </div>
+              {!isTimed && (
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>
+                  提示：切換為「限時完成訂單」後可啟用「{BONUS_MODE_LABELS.early_per_day}」。
+                </div>
+              )}
+
+              {bonusMode === 'early_per_day' && (
+                <div
+                  className="panel"
+                  style={{ padding: 14, backgroundColor: 'var(--bg-elevated)', marginTop: 10 }}
+                >
+                  <label className="field-label" htmlFor="bonus-per-day-input">
+                    每提早 1 個台灣日曆天完成加碼讚數（N）
+                  </label>
+                  <input
+                    id="bonus-per-day-input"
+                    type="number"
+                    min={1}
+                    step={1}
+                    className="input-control"
+                    value={bonusPerDayInput}
+                    onChange={(e) => setBonusPerDayInput(e.target.value)}
+                  />
+                  {previewEval && (
+                    <div style={{ fontSize: 12, color: 'var(--accent-emerald)', marginTop: 8 }}>
+                      試算預覽：若今日結案 → +{previewEval.bonusLikes.toLocaleString()} 讚（{previewEval.summary}）
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {bonusMode === 'decay_from_release' && (
+                <div
+                  className="panel"
+                  style={{ padding: 14, backgroundColor: 'var(--bg-elevated)', marginTop: 10 }}
+                >
+                  <div className="form-row-2">
+                    <div>
+                      <label className="field-label" htmlFor="bonus-initial-input">
+                        釋出首日額外獎勵讚（N）
+                      </label>
+                      <input
+                        id="bonus-initial-input"
+                        type="number"
+                        min={1}
+                        step={1}
+                        className="input-control"
+                        value={bonusInitialInput}
+                        onChange={(e) => setBonusInitialInput(e.target.value)}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="bonus-decay-input">
+                        每經過 1 天遞減讚數（k）
+                      </label>
+                      <input
+                        id="bonus-decay-input"
+                        type="number"
+                        min={0}
+                        step={1}
+                        className="input-control"
+                        value={bonusDecayInput}
+                        onChange={(e) => setBonusDecayInput(e.target.value)}
+                      />
+                    </div>
+                  </div>
+                  <div className="mono" style={{ fontSize: 12, color: 'var(--accent-emerald)', marginTop: 8 }}>
+                    規則預覽：第 1 天 +{parsedPreviewInitial}、第 2 天 +
+                    {Math.max(0, parsedPreviewInitial - parsedPreviewDecay)}、第 3 天 +
+                    {Math.max(0, parsedPreviewInitial - parsedPreviewDecay * 2)}（最低歸 0，不扣基本讚）
+                  </div>
+                </div>
+              )}
+            </div>
+
             {error && <div className="banner error">{error}</div>}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
@@ -468,7 +794,13 @@ export function CreateOrderModal({
                 className="btn btn-primary"
                 disabled={submitting}
               >
-                {submitting ? '開單處理中...' : '確認發出訂單'}
+                {submitting
+                  ? isEditing
+                    ? '儲存修改中...'
+                    : '開單處理中...'
+                  : isEditing
+                    ? '儲存訂單修改'
+                    : '確認發出訂單'}
               </button>
             </div>
           </form>

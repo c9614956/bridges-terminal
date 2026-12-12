@@ -2,11 +2,17 @@ import { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  CalendarClock,
   CheckCircle2,
   Clock,
   CopyPlus,
+  Edit3,
+  Eye,
+  EyeOff,
+  Play,
   Plus,
   RotateCcw,
+  Sparkles,
   Tag,
   ThumbsUp,
   X,
@@ -14,7 +20,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type {
-  ActiveBoardStatus,
+  BoardTabStatus,
   Order,
   OrderType,
   Persona,
@@ -22,9 +28,14 @@ import type {
   SortField,
   Unit,
 } from '../types/domain';
-import { BOARD_STATUS_ORDER, STATUS_META } from '../lib/constants';
-import { sortOrders } from '../lib/orderEngine';
-import { formatCountdownHint, formatTaiwanDateTime } from '../lib/taiwanTime';
+import { ALL_STATUS_META, BOARD_STATUS_ORDER, STATUS_META } from '../lib/constants';
+import { evaluateBonusLikes, sortOrders } from '../lib/orderEngine';
+import {
+  formatCountdownHint,
+  formatReleaseCountdown,
+  formatTaiwanDate,
+  formatTaiwanDateTime,
+} from '../lib/taiwanTime';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
 
@@ -47,6 +58,8 @@ interface OrderBoardViewProps {
   onReturn: (orderId: string) => void;
   onFail: (orderId: string) => void;
   onComplete: (orderId: string) => void;
+  onReleaseNow: (orderId: string) => void;
+  onEditOrder: (order: Order) => void;
   onCloneOrder: (order: Order) => void;
   onOpenNewOrder: () => void;
 }
@@ -67,10 +80,13 @@ export function OrderBoardView({
   onReturn,
   onFail,
   onComplete,
+  onReleaseNow,
+  onEditOrder,
   onCloneOrder,
   onOpenNewOrder,
 }: OrderBoardViewProps) {
-  const [activeStatus, setActiveStatus] = useState<ActiveBoardStatus>('available');
+  const [activeStatus, setActiveStatus] = useState<BoardTabStatus>('available');
+  const [showFutureOrders, setShowFutureOrders] = useState(false);
   const [filterPersonaId, setFilterPersonaId] = useState<string>('all');
   const [filterTypeId, setFilterTypeId] = useState<string>('all');
   const [sortBy, setSortBy] = useState<SortField>('createdAt');
@@ -89,17 +105,16 @@ export function OrderBoardView({
   );
 
   const statusCounts = useMemo(() => {
-    const counts: Record<ActiveBoardStatus, number> = {
+    const counts: Record<BoardTabStatus, number> = {
       available: 0,
       accepted: 0,
       completed: 0,
       failed: 0,
       expired: 0,
+      scheduled: 0,
     };
     for (const order of orders) {
-      if (order.status !== 'scheduled') {
-        counts[order.status] += 1;
-      }
+      counts[order.status] += 1;
     }
     return counts;
   }, [orders]);
@@ -118,7 +133,20 @@ export function OrderBoardView({
     return sortOrders(filtered, sortBy, sortDirection);
   }, [orders, activeStatus, filterPersonaId, filterTypeId, sortBy, sortDirection]);
 
-  const activeMeta = STATUS_META[activeStatus];
+  const activeMeta = ALL_STATUS_META[activeStatus];
+  const visibleTabs: BoardTabStatus[] = showFutureOrders
+    ? [...BOARD_STATUS_ORDER, 'scheduled']
+    : BOARD_STATUS_ORDER;
+
+  function handleToggleFutureOrders() {
+    setShowFutureOrders((prev) => {
+      const next = !prev;
+      if (!next && activeStatus === 'scheduled') {
+        setActiveStatus('available');
+      }
+      return next;
+    });
+  }
 
   return (
     <section aria-labelledby="board-heading">
@@ -130,20 +158,36 @@ export function OrderBoardView({
           </h1>
           <p className="page-subtitle">{activeMeta.description}</p>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={onOpenNewOrder}
-        >
-          <Plus size={16} />
-          開立新訂單
-        </button>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
+          <button
+            type="button"
+            id="toggle-show-future-orders"
+            className={`future-toggle-btn ${showFutureOrders ? 'active' : ''}`}
+            aria-pressed={showFutureOrders}
+            onClick={handleToggleFutureOrders}
+          >
+            {showFutureOrders ? <Eye size={15} /> : <EyeOff size={15} />}
+            <span>顯示未來訂單</span>
+            <span className="tab-count">{statusCounts.scheduled}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={onOpenNewOrder}
+          >
+            <Plus size={16} />
+            開立新訂單
+          </button>
+        </div>
       </div>
 
-      {/* 5 Status Tabs */}
+      {/* Status Tabs (5 Core + Conditional Scheduled Tab) */}
       <div className="status-tabs" role="tablist" aria-label="訂單狀態分類">
-        {BOARD_STATUS_ORDER.map((statusKey) => {
-          const meta = STATUS_META[statusKey];
+        {visibleTabs.map((statusKey) => {
+          const meta =
+            statusKey === 'scheduled'
+              ? ALL_STATUS_META.scheduled
+              : STATUS_META[statusKey];
           return (
             <button
               key={statusKey}
@@ -318,11 +362,28 @@ export function OrderBoardView({
                 ? formatCountdownHint(order.deadlineAt)
                 : null;
 
-            const secondTimeValue =
+            const isFinalized =
               order.status === 'completed' ||
               order.status === 'failed' ||
-              order.status === 'expired'
-                ? formatTaiwanDateTime(order.endedAt)
+              order.status === 'expired';
+
+            const bonusPreview =
+              !isFinalized && order.bonusMode !== 'none'
+                ? evaluateBonusLikes(order)
+                : null;
+
+            const isEditable =
+              order.status === 'scheduled' ||
+              order.status === 'available' ||
+              order.status === 'accepted';
+
+            const secondTimeLabel =
+              order.status === 'scheduled' ? '預定釋出' : activeMeta.endTimeLabel;
+
+            const secondTimeValue = isFinalized
+              ? formatTaiwanDateTime(order.endedAt)
+              : order.status === 'scheduled'
+                ? formatTaiwanDateTime(order.releaseAt)
                 : order.isTimed
                   ? formatTaiwanDateTime(order.deadlineAt)
                   : '無限時';
@@ -346,10 +407,25 @@ export function OrderBoardView({
                       </span>
                     )}
                   </div>
-                  <span className="difficulty-badge">
-                    Lv.{order.difficulty} · <ThumbsUp size={12} />{' '}
-                    {order.baseLikes.toLocaleString()}
-                  </span>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'flex-end' }}>
+                    {order.status === 'completed' && order.awardedBonusLikes > 0 && (
+                      <span className="bonus-pill awarded" title="基本讚 + 額外獎勵讚">
+                        <Sparkles size={11} />
+                        基本 {order.awardedBaseLikes.toLocaleString()} + 額外{' '}
+                        {order.awardedBonusLikes.toLocaleString()}
+                      </span>
+                    )}
+                    {bonusPreview && bonusPreview.bonusLikes > 0 && (
+                      <span className="bonus-pill" title={bonusPreview.summary}>
+                        <Sparkles size={11} />
+                        目前完成 +{bonusPreview.bonusLikes.toLocaleString()}
+                      </span>
+                    )}
+                    <span className="difficulty-badge">
+                      Lv.{order.difficulty} · <ThumbsUp size={12} />{' '}
+                      {order.baseLikes.toLocaleString()}
+                    </span>
+                  </div>
                 </div>
 
                 <div>
@@ -362,6 +438,13 @@ export function OrderBoardView({
                 </div>
 
                 <div className="order-flags">
+                  {order.status === 'scheduled' && order.releaseAt && (
+                    <span className="flag-tag scheduled">
+                      <CalendarClock size={11} />
+                      預定 {formatTaiwanDate(order.releaseAt)} 釋出（
+                      {formatReleaseCountdown(order.releaseAt)}）
+                    </span>
+                  )}
                   {order.isTimed ? (
                     <span className={`flag-tag ${countdown?.isUrgent ? 'urgent' : ''}`}>
                       <Clock size={11} />
@@ -374,6 +457,14 @@ export function OrderBoardView({
                     <span className="flag-tag auto">
                       <Zap size={11} />
                       自動強制接
+                    </span>
+                  )}
+                  {order.bonusMode !== 'none' && (
+                    <span className="flag-tag bonus">
+                      <Sparkles size={11} />
+                      {order.bonusMode === 'early_per_day'
+                        ? `提早每天 +${order.bonusPerDay}`
+                        : `首日 +${order.bonusInitial} / 日減 ${order.bonusDecayPerDay}`}
                     </span>
                   )}
                   {order.clonedFromOrderId && (
@@ -405,14 +496,24 @@ export function OrderBoardView({
                     </span>
                   </div>
                   <div>
-                    <span className="time-cell-label">
-                      {activeMeta.endTimeLabel}
-                    </span>
+                    <span className="time-cell-label">{secondTimeLabel}</span>
                     <span className="time-cell-value">{secondTimeValue}</span>
                   </div>
                 </div>
 
                 <div className="order-actions">
+                  {order.status === 'scheduled' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={isBusy}
+                      onClick={() => onReleaseNow(order.id)}
+                    >
+                      <Play size={13} />
+                      立即釋出
+                    </button>
+                  )}
+
                   {order.status === 'available' && (
                     <button
                       type="button"
@@ -454,6 +555,18 @@ export function OrderBoardView({
                         宣告失敗
                       </button>
                     </>
+                  )}
+
+                  {isEditable && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={isBusy}
+                      onClick={() => onEditOrder(order)}
+                    >
+                      <Edit3 size={13} />
+                      編輯
+                    </button>
                   )}
 
                   {(order.status === 'failed' || order.status === 'expired') && (

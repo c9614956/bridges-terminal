@@ -114,7 +114,7 @@ export function LikesLedgerView({
           </div>
         </div>
         <div className="metric-box">
-          <div className="metric-box-label">額外獎勵讚（M2 啟用規則）</div>
+          <div className="metric-box-label">額外獎勵讚（提早／遞減獎勵）</div>
           <div className="metric-box-value emerald">
             {totals.bonus.toLocaleString()}
           </div>

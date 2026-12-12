@@ -7,6 +7,7 @@ import { LikesLedgerView } from './components/LikesLedgerView';
 import { OrderBoardView } from './components/OrderBoardView';
 import { PersonasView } from './components/PersonasView';
 import { SettingsView } from './components/SettingsView';
+import { SettlementModal } from './components/SettlementModal';
 import { SidebarNav } from './components/SidebarNav';
 import {
   getSession,
@@ -17,12 +18,19 @@ import {
   type TerminalDataService,
 } from './lib/dataService';
 import { buildCloneDraft } from './lib/orderEngine';
+import {
+  isSoundMuted,
+  playAcceptSound,
+  setSoundMuted as persistSoundMuted,
+} from './lib/soundEffects';
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import type {
   AppView,
   CreateOrderInput,
   Order,
+  SettlementPayload,
   TerminalSnapshot,
+  UpdateOrderInput,
 } from './types/domain';
 
 interface ToastState {
@@ -48,7 +56,10 @@ export function App() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDraft, setModalDraft] = useState<CreateOrderInput | null>(null);
+  const [editingOrder, setEditingOrder] = useState<Order | null>(null);
   const [clonedSourceCode, setClonedSourceCode] = useState<string | null>(null);
+  const [settlement, setSettlement] = useState<SettlementPayload | null>(null);
+  const [soundMuted, setSoundMuted] = useState(() => isSoundMuted());
 
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -158,6 +169,7 @@ export function App() {
   );
 
   function openFreshOrderModal(defaultPersonaId?: string) {
+    setEditingOrder(null);
     setClonedSourceCode(null);
     if (defaultPersonaId) {
       setModalDraft({
@@ -176,16 +188,71 @@ export function App() {
   }
 
   function openCloneOrderModal(order: Order) {
+    setEditingOrder(null);
     setClonedSourceCode(order.orderCode);
     setModalDraft(buildCloneDraft(order));
     setModalOpen(true);
+  }
+
+  function openEditOrderModal(order: Order) {
+    setEditingOrder(order);
+    setClonedSourceCode(null);
+    setModalDraft(null);
+    setModalOpen(true);
+  }
+
+  function handleToggleMute() {
+    setSoundMuted((prev) => {
+      const next = !prev;
+      persistSoundMuted(next);
+      return next;
+    });
   }
 
   async function handleCreateOrder(input: CreateOrderInput) {
     if (!service) return;
     const created = await service.createOrder(input);
     setSnapshot((prev) => ({ ...prev, orders: [created, ...prev.orders] }));
-    showToast(`已開立 ${created.orderCode}（${created.status === 'accepted' ? '自動強制接' : '進入待承接'}）`);
+    if (created.status === 'accepted') {
+      playAcceptSound();
+    }
+    const statusLabel =
+      created.status === 'scheduled'
+        ? '排程未來釋出'
+        : created.status === 'accepted'
+          ? '自動強制接'
+          : '進入待承接';
+    showToast(`已開立 ${created.orderCode}（${statusLabel}）`);
+  }
+
+  async function handleUpdateOrder(orderId: string, input: UpdateOrderInput) {
+    if (!service) return;
+    const updated = await service.updateOrder(orderId, input);
+    setSnapshot((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
+    }));
+    showToast(`已更新訂單 ${updated.orderCode}`);
+  }
+
+  async function handleReleaseOrderNow(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const updated = await service.releaseOrderNow(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
+      }));
+      if (updated.status === 'accepted') {
+        playAcceptSound();
+      }
+      showToast(
+        `${updated.orderCode} 已立即釋出（${updated.status === 'accepted' ? '自動強制接' : '進入待承接'}）`,
+      );
+    } finally {
+      setBusyOrderId(null);
+    }
   }
 
   async function handleAcceptOrder(orderId: string) {
@@ -200,6 +267,7 @@ export function App() {
       if (updated.status === 'expired') {
         showToast(`${updated.orderCode} 已超過截止時間，自動轉入「過期」`);
       } else {
+        playAcceptSound();
         showToast(`已承接 ${updated.orderCode}`);
       }
     } finally {
@@ -241,16 +309,33 @@ export function App() {
     if (!service) return;
     setBusyOrderId(orderId);
     try {
-      const { order, ledgerEntry } = await service.completeOrder(orderId);
+      const { order, ledgerEntry, bonusSummary } =
+        await service.completeOrder(orderId);
       const persona = snapshot.personas.find((p) => p.id === order.personaId);
+      const unit = persona
+        ? snapshot.units.find((u) => u.id === persona.unitId)
+        : undefined;
+      const previousTotalLikes = totals.total;
+      const newTotalLikes = previousTotalLikes + ledgerEntry.totalLikes;
+
       setSnapshot((prev) => ({
         ...prev,
         orders: prev.orders.map((o) => (o.id === orderId ? order : o)),
         ledger: [ledgerEntry, ...prev.ledger],
       }));
-      showToast(
-        `${persona?.name ?? '委託分身'} 送出 +${ledgerEntry.totalLikes.toLocaleString()} 👍 讚！`,
-      );
+
+      setSettlement({
+        order,
+        personaName: persona?.name ?? '委託分身',
+        personaUnitName: unit?.name ?? '未分類單位',
+        personaAvatarUrl: persona?.avatarUrl ?? null,
+        baseLikes: ledgerEntry.baseLikes,
+        bonusLikes: ledgerEntry.bonusLikes,
+        totalLikes: ledgerEntry.totalLikes,
+        bonusSummary,
+        previousTotalLikes,
+        newTotalLikes,
+      });
     } finally {
       setBusyOrderId(null);
     }
@@ -465,6 +550,8 @@ export function App() {
         bonusLikes={totals.bonus}
         mode={service?.mode ?? 'local'}
         activeAcceptedCount={activeAcceptedCount}
+        soundMuted={soundMuted}
+        onToggleMute={handleToggleMute}
       />
 
       <main className="main-workspace">
@@ -495,6 +582,8 @@ export function App() {
                 onReturn={handleReturnOrder}
                 onFail={handleFailOrder}
                 onComplete={handleCompleteOrder}
+                onReleaseNow={handleReleaseOrderNow}
+                onEditOrder={openEditOrderModal}
                 onCloneOrder={openCloneOrderModal}
                 onOpenNewOrder={() => openFreshOrderModal()}
               />
@@ -552,14 +641,31 @@ export function App() {
           units={snapshot.units}
           orderTypes={snapshot.orderTypes}
           initialDraft={modalDraft}
+          editingOrder={editingOrder}
           clonedSourceCode={clonedSourceCode}
-          onClose={() => setModalOpen(false)}
+          onClose={() => {
+            setModalOpen(false);
+            setEditingOrder(null);
+          }}
           onSubmit={handleCreateOrder}
+          onUpdate={handleUpdateOrder}
           onNavigateToPersonas={() => setActiveView('personas')}
           onBootstrapStarter={() => handleBootstrapStarterSetup(false)}
           onCreateOrderType={handleCreateOrderType}
           onUpdateOrderType={handleUpdateOrderType}
           onDeleteOrderType={handleDeleteOrderType}
+        />
+      )}
+
+      {settlement && (
+        <SettlementModal
+          settlement={settlement}
+          onClose={() => {
+            showToast(
+              `${settlement.personaName} 送出 +${settlement.totalLikes.toLocaleString()} 👍 讚！`,
+            );
+            setSettlement(null);
+          }}
         />
       )}
 

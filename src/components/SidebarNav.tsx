@@ -6,6 +6,8 @@ import {
   Settings,
   ThumbsUp,
   Users,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { AppView, DataMode } from '../types/domain';
 import { formatTaiwanClock } from '../lib/taiwanTime';
@@ -19,6 +21,8 @@ interface SidebarNavProps {
   bonusLikes: number;
   mode: DataMode;
   activeAcceptedCount: number;
+  soundMuted: boolean;
+  onToggleMute: () => void;
 }
 
 export function SidebarNav({
@@ -30,6 +34,8 @@ export function SidebarNav({
   bonusLikes,
   mode,
   activeAcceptedCount,
+  soundMuted,
+  onToggleMute,
 }: SidebarNavProps) {
   const [clock, setClock] = useState(() => formatTaiwanClock(new Date()));
 
@@ -88,6 +94,16 @@ export function SidebarNav({
           <span className="mobile-brand-title">配送終端機</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            id="mobile-btn-toggle-sound"
+            className="icon-btn"
+            aria-label={soundMuted ? '開啟終端機音效' : '靜音終端機音效'}
+            title={soundMuted ? '終端機音效已靜音（點擊開啟）' : '終端機音效開啟中（點擊靜音）'}
+            onClick={onToggleMute}
+          >
+            {soundMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
+          </button>
           <span className="mobile-likes-pill" title="總獲得讚數">
             👍 {totalLikes.toLocaleString()}
           </span>
@@ -154,6 +170,17 @@ export function SidebarNav({
         </nav>
 
         <div className="sidebar-spacer" />
+
+        <button
+          type="button"
+          id="btn-toggle-sound"
+          className="btn btn-ghost btn-sm btn-full"
+          style={{ justifyContent: 'flex-start', marginBottom: 8 }}
+          onClick={onToggleMute}
+        >
+          {soundMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          <span>{soundMuted ? '終端機音效：已靜音' : '終端機音效：開啟'}</span>
+        </button>
 
         <div className="sync-badge" id="sync-mode-indicator">
           <span className={`sync-dot ${mode === 'supabase' ? 'online' : 'local'}`} />

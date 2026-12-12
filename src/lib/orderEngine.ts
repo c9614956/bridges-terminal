@@ -1,4 +1,6 @@
 import type {
+  BonusEvaluation,
+  BonusMode,
   CreateOrderInput,
   LikesLedgerEntry,
   Order,
@@ -6,9 +8,14 @@ import type {
   PersonaStats,
   SortDirection,
   SortField,
+  UpdateOrderInput,
 } from '../types/domain';
 import { DIFFICULTY_LIKES } from './constants';
-import { buildTaiwanDeadlineIso } from './taiwanTime';
+import {
+  buildTaiwanDeadlineIso,
+  buildTaiwanStartOfDayIso,
+  getTaiwanCalendarDayDiff,
+} from './taiwanTime';
 
 export function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -43,6 +50,122 @@ export function getNextOrderCodeNumber(orders: Order[]): number {
   return maxNum + 1;
 }
 
+function clampNonNegativeInt(value: number | undefined): number {
+  if (value === undefined || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.floor(value));
+}
+
+function normalizeBonusSettings(
+  input: Pick<
+    CreateOrderInput,
+    'bonusMode' | 'bonusPerDay' | 'bonusInitial' | 'bonusDecayPerDay'
+  >,
+  isTimed: boolean,
+): {
+  bonusMode: BonusMode;
+  bonusPerDay: number;
+  bonusInitial: number;
+  bonusDecayPerDay: number;
+} {
+  let mode: BonusMode = input.bonusMode ?? 'none';
+  if (mode === 'early_per_day' && !isTimed) {
+    mode = 'none';
+  }
+  if (mode === 'early_per_day') {
+    const perDay = clampNonNegativeInt(input.bonusPerDay);
+    if (perDay <= 0) {
+      return {
+        bonusMode: 'none',
+        bonusPerDay: 0,
+        bonusInitial: 0,
+        bonusDecayPerDay: 0,
+      };
+    }
+    return {
+      bonusMode: 'early_per_day',
+      bonusPerDay: perDay,
+      bonusInitial: 0,
+      bonusDecayPerDay: 0,
+    };
+  }
+  if (mode === 'decay_from_release') {
+    const initial = clampNonNegativeInt(input.bonusInitial);
+    const decay = clampNonNegativeInt(input.bonusDecayPerDay);
+    if (initial <= 0) {
+      return {
+        bonusMode: 'none',
+        bonusPerDay: 0,
+        bonusInitial: 0,
+        bonusDecayPerDay: 0,
+      };
+    }
+    return {
+      bonusMode: 'decay_from_release',
+      bonusPerDay: 0,
+      bonusInitial: initial,
+      bonusDecayPerDay: decay,
+    };
+  }
+  return {
+    bonusMode: 'none',
+    bonusPerDay: 0,
+    bonusInitial: 0,
+    bonusDecayPerDay: 0,
+  };
+}
+
+/**
+ * Calculates extra bonus Likes anchored to Taiwan calendar dates (Asia/Taipei).
+ * Guarantees bonusLikes >= 0 and never reduces base Likes.
+ */
+export function evaluateBonusLikes(
+  order: Pick<
+    Order,
+    | 'bonusMode'
+    | 'bonusPerDay'
+    | 'bonusInitial'
+    | 'bonusDecayPerDay'
+    | 'deadlineAt'
+    | 'releaseAt'
+    | 'createdAt'
+    | 'isTimed'
+  >,
+  atIso: string = new Date().toISOString(),
+): BonusEvaluation {
+  if (order.bonusMode === 'early_per_day') {
+    if (!order.isTimed || !order.deadlineAt || order.bonusPerDay <= 0) {
+      return { bonusLikes: 0, summary: '' };
+    }
+    const perDay = clampNonNegativeInt(order.bonusPerDay);
+    const earlyDays = Math.max(0, getTaiwanCalendarDayDiff(atIso, order.deadlineAt));
+    const bonusLikes = earlyDays * perDay;
+    return {
+      bonusLikes,
+      summary:
+        earlyDays > 0
+          ? `提早 ${earlyDays} 天完成（+${perDay}/天）`
+          : '截止當日完成（提早獎勵 +0）',
+    };
+  }
+
+  if (order.bonusMode === 'decay_from_release') {
+    const initial = clampNonNegativeInt(order.bonusInitial);
+    if (initial <= 0) {
+      return { bonusLikes: 0, summary: '' };
+    }
+    const decay = clampNonNegativeInt(order.bonusDecayPerDay);
+    const anchorIso = order.releaseAt ?? order.createdAt;
+    const daysElapsed = Math.max(0, getTaiwanCalendarDayDiff(anchorIso, atIso));
+    const bonusLikes = Math.max(0, initial - daysElapsed * decay);
+    return {
+      bonusLikes,
+      summary: `釋出第 ${daysElapsed + 1} 天完成（首日 ${initial}，每日 -${decay}）`,
+    };
+  }
+
+  return { bonusLikes: 0, summary: '' };
+}
+
 export function createOrderRecord(
   input: CreateOrderInput,
   nextOrderCodeNumber: number,
@@ -63,22 +186,39 @@ export function createOrderRecord(
   const baseLikes = getBaseLikesForDifficulty(input.difficulty);
   const nowIso = now.toISOString();
 
+  const releaseDateTrimmed = (input.releaseDate ?? '').trim();
+  const releaseAt = releaseDateTrimmed
+    ? buildTaiwanStartOfDayIso(releaseDateTrimmed)
+    : null;
+
   let deadlineAt: string | null = null;
   let autoAccept = false;
-  let status: Order['status'] = 'available';
-  let acceptedAt: string | null = null;
-
   if (input.isTimed) {
     if (!input.deadlineDate) {
       throw new Error('限時訂單必須設定截止日期');
     }
     deadlineAt = buildTaiwanDeadlineIso(input.deadlineDate, input.deadlineTime);
     autoAccept = Boolean(input.autoAccept);
-    if (autoAccept) {
-      status = 'accepted';
-      acceptedAt = nowIso;
-    }
   }
+
+  if (
+    releaseAt &&
+    deadlineAt &&
+    new Date(deadlineAt).getTime() <= new Date(releaseAt).getTime()
+  ) {
+    throw new Error('截止時間必須晚於釋出日期');
+  }
+
+  let status: Order['status'] = 'available';
+  let acceptedAt: string | null = null;
+  if (releaseAt && now.getTime() < new Date(releaseAt).getTime()) {
+    status = 'scheduled';
+  } else if (input.isTimed && autoAccept) {
+    status = 'accepted';
+    acceptedAt = nowIso;
+  }
+
+  const bonus = normalizeBonusSettings(input, input.isTimed);
 
   return {
     id,
@@ -93,14 +233,14 @@ export function createOrderRecord(
     isTimed: input.isTimed,
     autoAccept,
     createdAt: nowIso,
-    releaseAt: null,
+    releaseAt,
     deadlineAt,
     acceptedAt,
     endedAt: null,
-    bonusMode: 'none',
-    bonusPerDay: 0,
-    bonusInitial: 0,
-    bonusDecayPerDay: 0,
+    bonusMode: bonus.bonusMode,
+    bonusPerDay: bonus.bonusPerDay,
+    bonusInitial: bonus.bonusInitial,
+    bonusDecayPerDay: bonus.bonusDecayPerDay,
     awardedBaseLikes: 0,
     awardedBonusLikes: 0,
     seriesId: null,
@@ -112,10 +252,127 @@ export function createOrderRecord(
   };
 }
 
+export function updateOrderRecord(
+  existing: Order,
+  input: UpdateOrderInput,
+  now: Date = new Date(),
+): Order {
+  if (
+    existing.status === 'completed' ||
+    existing.status === 'failed' ||
+    existing.status === 'expired'
+  ) {
+    throw new Error('已結案、失敗或過期的訂單無法直接編輯');
+  }
+
+  const trimmedTitle = input.title.trim();
+  if (!trimmedTitle) {
+    throw new Error('訂單標題不可為空');
+  }
+  if (!input.personaId) {
+    throw new Error('必須選擇委託分身');
+  }
+  if (!input.orderTypeId) {
+    throw new Error('必須選擇訂單類型');
+  }
+
+  const baseLikes = getBaseLikesForDifficulty(input.difficulty);
+  const nowMs = now.getTime();
+  const nowIso = now.toISOString();
+
+  const releaseDateTrimmed = (input.releaseDate ?? '').trim();
+  const releaseAt = releaseDateTrimmed
+    ? buildTaiwanStartOfDayIso(releaseDateTrimmed)
+    : null;
+
+  let deadlineAt: string | null = null;
+  let autoAccept = false;
+  if (input.isTimed) {
+    if (!input.deadlineDate) {
+      throw new Error('限時訂單必須設定截止日期');
+    }
+    deadlineAt = buildTaiwanDeadlineIso(input.deadlineDate, input.deadlineTime);
+    autoAccept = Boolean(input.autoAccept);
+  }
+
+  if (
+    releaseAt &&
+    deadlineAt &&
+    new Date(deadlineAt).getTime() <= new Date(releaseAt).getTime()
+  ) {
+    throw new Error('截止時間必須晚於釋出日期');
+  }
+
+  let nextStatus = existing.status;
+  let nextAcceptedAt = existing.acceptedAt;
+
+  if (releaseAt && nowMs < new Date(releaseAt).getTime()) {
+    nextStatus = 'scheduled';
+    nextAcceptedAt = null;
+  } else if (existing.status === 'scheduled') {
+    if (input.isTimed && autoAccept) {
+      nextStatus = 'accepted';
+      nextAcceptedAt = nowIso;
+    } else {
+      nextStatus = 'available';
+      nextAcceptedAt = null;
+    }
+  } else if (nextStatus === 'accepted') {
+    nextAcceptedAt = existing.acceptedAt ?? nowIso;
+  }
+
+  const bonus = normalizeBonusSettings(input, input.isTimed);
+
+  return {
+    ...existing,
+    personaId: input.personaId,
+    orderTypeId: input.orderTypeId,
+    title: trimmedTitle,
+    description: input.description.trim(),
+    difficulty: input.difficulty,
+    baseLikes,
+    status: nextStatus,
+    isTimed: input.isTimed,
+    autoAccept,
+    releaseAt,
+    deadlineAt,
+    acceptedAt: nextAcceptedAt,
+    bonusMode: bonus.bonusMode,
+    bonusPerDay: bonus.bonusPerDay,
+    bonusInitial: bonus.bonusInitial,
+    bonusDecayPerDay: bonus.bonusDecayPerDay,
+  };
+}
+
+export function releaseOrderNow(
+  existing: Order,
+  now: Date = new Date(),
+): Order {
+  if (existing.status !== 'scheduled') {
+    throw new Error('只有尚未釋出的未來訂單可以立即釋出');
+  }
+  const nowIso = now.toISOString();
+  if (existing.isTimed && existing.autoAccept) {
+    return {
+      ...existing,
+      status: 'accepted',
+      releaseAt: nowIso,
+      acceptedAt: nowIso,
+    };
+  }
+  return {
+    ...existing,
+    status: 'available',
+    releaseAt: nowIso,
+    acceptedAt: null,
+  };
+}
+
 /**
- * Transitions timed orders past their deadline:
- * - available -> expired (endedAt = deadlineAt)
- * - accepted -> failed (endedAt = deadlineAt)
+ * 1. Releases non-series scheduled orders whose releaseAt <= now.
+ * 2. Transitions timed available/accepted orders past their deadline:
+ *    - available -> expired (endedAt = deadlineAt)
+ *    - accepted -> failed (endedAt = deadlineAt)
  * Never auto-accepts a manually returned order.
  */
 export function reconcileOverdueOrders(
@@ -127,25 +384,53 @@ export function reconcileOverdueOrders(
   const changedIds: string[] = [];
 
   const updated = orders.map((order) => {
-    if (!order.isTimed || !order.deadlineAt) {
-      return order;
-    }
-    if (order.status !== 'available' && order.status !== 'accepted') {
-      return order;
-    }
-    const deadlineMs = new Date(order.deadlineAt).getTime();
-    if (nowMs <= deadlineMs) {
-      return order;
+    let nextOrder = order;
+    let changed = false;
+
+    // Step 1: Release scheduled standalone orders whose releaseAt has arrived
+    if (
+      nextOrder.status === 'scheduled' &&
+      nextOrder.seriesId === null &&
+      nextOrder.releaseAt &&
+      nowMs >= new Date(nextOrder.releaseAt).getTime()
+    ) {
+      if (nextOrder.isTimed && nextOrder.autoAccept) {
+        nextOrder = {
+          ...nextOrder,
+          status: 'accepted',
+          acceptedAt: nextOrder.releaseAt,
+        };
+      } else {
+        nextOrder = {
+          ...nextOrder,
+          status: 'available',
+        };
+      }
+      changed = true;
     }
 
-    const nextStatus = order.status === 'available' ? 'expired' : 'failed';
-    const nextOrder: Order = {
-      ...order,
-      status: nextStatus,
-      endedAt: order.deadlineAt,
-    };
-    changedOrders.push(nextOrder);
-    changedIds.push(order.id);
+    // Step 2: Check timed available/accepted orders past deadlineAt
+    if (
+      nextOrder.isTimed &&
+      nextOrder.deadlineAt &&
+      (nextOrder.status === 'available' || nextOrder.status === 'accepted')
+    ) {
+      const deadlineMs = new Date(nextOrder.deadlineAt).getTime();
+      if (nowMs > deadlineMs) {
+        const nextStatus = nextOrder.status === 'available' ? 'expired' : 'failed';
+        nextOrder = {
+          ...nextOrder,
+          status: nextStatus,
+          endedAt: nextOrder.deadlineAt,
+        };
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      changedOrders.push(nextOrder);
+      changedIds.push(nextOrder.id);
+    }
     return nextOrder;
   });
 
@@ -202,13 +487,14 @@ export function failOrderManually(order: Order, now: Date = new Date()): Order {
 export function completeOrder(
   order: Order,
   now: Date = new Date(),
-): { order: Order; ledgerEntry: Omit<LikesLedgerEntry, 'id'> } {
+): { order: Order; ledgerEntry: Omit<LikesLedgerEntry, 'id'>; bonusSummary: string } {
   if (order.status !== 'accepted') {
     throw new Error('只有已承接的訂單可以交付結案');
   }
   const nowIso = now.toISOString();
   const awardedBaseLikes = order.baseLikes;
-  const awardedBonusLikes = 0;
+  const bonusEval = evaluateBonusLikes(order, nowIso);
+  const awardedBonusLikes = bonusEval.bonusLikes;
 
   const updatedOrder: Order = {
     ...order,
@@ -228,12 +514,13 @@ export function completeOrder(
       totalLikes: awardedBaseLikes + awardedBonusLikes,
       awardedAt: nowIso,
     },
+    bonusSummary: bonusEval.summary,
   };
 }
 
 /**
  * Builds a pre-filled draft input from a failed or expired order.
- * Intentionally clears deadlineDate and deadlineTime so the persona adjusts dates before publishing.
+ * Intentionally clears releaseDate, deadlineDate and deadlineTime so the persona adjusts dates before publishing.
  */
 export function buildCloneDraft(order: Order): CreateOrderInput {
   return {
@@ -244,8 +531,13 @@ export function buildCloneDraft(order: Order): CreateOrderInput {
     difficulty: order.difficulty,
     isTimed: order.isTimed,
     autoAccept: order.autoAccept,
+    releaseDate: '',
     deadlineDate: '',
     deadlineTime: '',
+    bonusMode: order.bonusMode,
+    bonusPerDay: order.bonusPerDay,
+    bonusInitial: order.bonusInitial,
+    bonusDecayPerDay: order.bonusDecayPerDay,
     clonedFromOrderId: order.id,
   };
 }
@@ -273,8 +565,10 @@ export function sortOrders(
     }
 
     // sortBy === 'endTime'
-    const aEndRaw = a.endedAt ?? a.deadlineAt;
-    const bEndRaw = b.endedAt ?? b.deadlineAt;
+    const aEndRaw =
+      a.endedAt ?? a.deadlineAt ?? (a.status === 'scheduled' ? a.releaseAt : null);
+    const bEndRaw =
+      b.endedAt ?? b.deadlineAt ?? (b.status === 'scheduled' ? b.releaseAt : null);
 
     if (aEndRaw === null && bEndRaw === null) {
       return mul * (aCreated - bCreated);
@@ -306,6 +600,7 @@ export function computePersonaStats(
     statsMap[persona.id] = {
       personaId: persona.id,
       counts: {
+        scheduled: 0,
         available: 0,
         accepted: 0,
         completed: 0,
@@ -324,9 +619,7 @@ export function computePersonaStats(
     if (!stat) {
       continue;
     }
-    if (order.status !== 'scheduled') {
-      stat.counts[order.status] += 1;
-    }
+    stat.counts[order.status] += 1;
     stat.totalOrders += 1;
   }
 
