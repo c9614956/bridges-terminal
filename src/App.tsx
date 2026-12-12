@@ -3,9 +3,11 @@ import type { User } from '@supabase/supabase-js';
 import { ThumbsUp } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { CreateOrderModal } from './components/CreateOrderModal';
+import { CreateSeriesModal } from './components/CreateSeriesModal';
 import { LikesLedgerView } from './components/LikesLedgerView';
 import { OrderBoardView } from './components/OrderBoardView';
 import { PersonasView } from './components/PersonasView';
+import { SeriesDetailModal } from './components/SeriesDetailModal';
 import { SettingsView } from './components/SettingsView';
 import { SettlementModal } from './components/SettlementModal';
 import { SidebarNav } from './components/SidebarNav';
@@ -17,7 +19,7 @@ import {
   SupabaseDataService,
   type TerminalDataService,
 } from './lib/dataService';
-import { buildCloneDraft } from './lib/orderEngine';
+import { buildCloneDraft, computeSeriesSummary } from './lib/orderEngine';
 import {
   isSoundMuted,
   playAcceptSound,
@@ -26,8 +28,13 @@ import {
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import type {
   AppView,
+  AttachmentInput,
   CreateOrderInput,
+  CreateSeriesInput,
+  CreateSeriesStepInput,
   Order,
+  OrderAttachment,
+  OrderSeries,
   SettlementPayload,
   TerminalSnapshot,
   UpdateOrderInput,
@@ -41,7 +48,9 @@ const EMPTY_SNAPSHOT: TerminalSnapshot = {
   units: [],
   personas: [],
   orderTypes: [],
+  series: [],
   orders: [],
+  attachments: [],
   ledger: [],
 };
 
@@ -57,7 +66,10 @@ export function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDraft, setModalDraft] = useState<CreateOrderInput | null>(null);
   const [editingOrder, setEditingOrder] = useState<Order | null>(null);
+  const [appendTargetSeries, setAppendTargetSeries] = useState<OrderSeries | null>(null);
   const [clonedSourceCode, setClonedSourceCode] = useState<string | null>(null);
+  const [createSeriesModalOpen, setCreateSeriesModalOpen] = useState(false);
+  const [activeSeriesId, setActiveSeriesId] = useState<string | null>(null);
   const [settlement, setSettlement] = useState<SettlementPayload | null>(null);
   const [soundMuted, setSoundMuted] = useState(() => isSoundMuted());
 
@@ -168,7 +180,33 @@ export function App() {
     [snapshot.orders],
   );
 
+  const unreadAcceptedCount = useMemo(
+    () =>
+      snapshot.orders.filter(
+        (o) => o.status === 'accepted' && o.acceptedUnread,
+      ).length,
+    [snapshot.orders],
+  );
+
+  const attachmentsByOrderId = useMemo(() => {
+    const map = new Map<string, OrderAttachment[]>();
+    for (const att of snapshot.attachments) {
+      const list = map.get(att.orderId) ?? [];
+      list.push(att);
+      map.set(att.orderId, list);
+    }
+    return map;
+  }, [snapshot.attachments]);
+
+  const activeSeriesSummary = useMemo(() => {
+    if (!activeSeriesId) return null;
+    const matched = snapshot.series.find((s) => s.id === activeSeriesId);
+    if (!matched) return null;
+    return computeSeriesSummary(matched, snapshot.orders);
+  }, [activeSeriesId, snapshot.series, snapshot.orders]);
+
   function openFreshOrderModal(defaultPersonaId?: string) {
+    setAppendTargetSeries(null);
     setEditingOrder(null);
     setClonedSourceCode(null);
     if (defaultPersonaId) {
@@ -188,14 +226,26 @@ export function App() {
   }
 
   function openCloneOrderModal(order: Order) {
+    setAppendTargetSeries(null);
     setEditingOrder(null);
     setClonedSourceCode(order.orderCode);
-    setModalDraft(buildCloneDraft(order));
+    setModalDraft(
+      buildCloneDraft(order, attachmentsByOrderId.get(order.id) ?? []),
+    );
     setModalOpen(true);
   }
 
   function openEditOrderModal(order: Order) {
+    setAppendTargetSeries(null);
     setEditingOrder(order);
+    setClonedSourceCode(null);
+    setModalDraft(null);
+    setModalOpen(true);
+  }
+
+  function openAppendSeriesModal(series: OrderSeries) {
+    setAppendTargetSeries(series);
+    setEditingOrder(null);
     setClonedSourceCode(null);
     setModalDraft(null);
     setModalOpen(true);
@@ -209,10 +259,24 @@ export function App() {
     });
   }
 
+  async function handleUploadOrderAttachment(file: File): Promise<AttachmentInput> {
+    if (!service) throw new Error('資料服務尚未初始化');
+    return service.uploadOrderAttachmentFile(file);
+  }
+
+  async function handleDeleteOrderAttachmentFile(filePath: string): Promise<void> {
+    if (!service) return;
+    await service.deleteOrderAttachmentFile(filePath);
+  }
+
   async function handleCreateOrder(input: CreateOrderInput) {
     if (!service) return;
-    const created = await service.createOrder(input);
-    setSnapshot((prev) => ({ ...prev, orders: [created, ...prev.orders] }));
+    const { order: created, attachments } = await service.createOrder(input);
+    setSnapshot((prev) => ({
+      ...prev,
+      orders: [created, ...prev.orders],
+      attachments: [...prev.attachments, ...attachments],
+    }));
     if (created.status === 'accepted') {
       playAcceptSound();
     }
@@ -227,12 +291,47 @@ export function App() {
 
   async function handleUpdateOrder(orderId: string, input: UpdateOrderInput) {
     if (!service) return;
-    const updated = await service.updateOrder(orderId, input);
+    const previous = snapshot.orders.find((o) => o.id === orderId);
+    const { order: updated, attachments } = await service.updateOrder(orderId, input);
     setSnapshot((prev) => ({
       ...prev,
       orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
+      attachments: [
+        ...prev.attachments.filter((a) => a.orderId !== orderId),
+        ...attachments,
+      ],
     }));
-    showToast(`已更新訂單 ${updated.orderCode}`);
+    if (previous?.status !== 'accepted' && updated.status === 'accepted') {
+      playAcceptSound();
+      showToast(`「${updated.orderCode}」已轉為自動強制承接並加入已承接清單`);
+    } else {
+      showToast(`已更新訂單 ${updated.orderCode}`);
+    }
+  }
+
+  async function handleMarkAcceptedRead(orderId: string) {
+    if (!service) return;
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target || !target.acceptedUnread) return;
+    setSnapshot((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) =>
+        o.id === orderId ? { ...o, acceptedUnread: false } : o,
+      ),
+    }));
+    try {
+      const updated = await service.markAcceptedOrderRead(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
+      }));
+    } catch (err) {
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => (o.id === orderId ? target : o)),
+      }));
+      showToast(err instanceof Error ? err.message : '更新已讀狀態失敗');
+    }
   }
 
   async function handleReleaseOrderNow(orderId: string) {
@@ -292,14 +391,26 @@ export function App() {
 
   async function handleFailOrder(orderId: string) {
     if (!service) return;
-      setBusyOrderId(orderId);
+    setBusyOrderId(orderId);
     try {
-      const updated = await service.failOrder(orderId);
+      const { order: updated, unlockedOrders } = await service.failOrder(orderId);
+      const patchMap = new Map<string, Order>([
+        [updated.id, updated],
+        ...unlockedOrders.map((u): [string, Order] => [u.id, u]),
+      ]);
       setSnapshot((prev) => ({
         ...prev,
-        orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
+        orders: prev.orders.map((o) => patchMap.get(o.id) ?? o),
       }));
-      showToast(`${updated.orderCode} 已記錄為失敗訂單`);
+      if (unlockedOrders.some((u) => u.status === 'accepted')) {
+        playAcceptSound();
+      }
+      if (unlockedOrders.length > 0) {
+        const codes = unlockedOrders.map((u) => u.orderCode).join('、');
+        showToast(`${updated.orderCode} 已宣告失敗；已自動釋出系列下一單 ${codes}`);
+      } else {
+        showToast(`${updated.orderCode} 已記錄為失敗訂單`);
+      }
     } finally {
       setBusyOrderId(null);
     }
@@ -309,7 +420,7 @@ export function App() {
     if (!service) return;
     setBusyOrderId(orderId);
     try {
-      const { order, ledgerEntry, bonusSummary } =
+      const { order, ledgerEntry, bonusSummary, unlockedOrders } =
         await service.completeOrder(orderId);
       const persona = snapshot.personas.find((p) => p.id === order.personaId);
       const unit = persona
@@ -318,9 +429,14 @@ export function App() {
       const previousTotalLikes = totals.total;
       const newTotalLikes = previousTotalLikes + ledgerEntry.totalLikes;
 
+      const patchMap = new Map<string, Order>([
+        [order.id, order],
+        ...unlockedOrders.map((u): [string, Order] => [u.id, u]),
+      ]);
+
       setSnapshot((prev) => ({
         ...prev,
-        orders: prev.orders.map((o) => (o.id === orderId ? order : o)),
+        orders: prev.orders.map((o) => patchMap.get(o.id) ?? o),
         ledger: [ledgerEntry, ...prev.ledger],
       }));
 
@@ -328,6 +444,7 @@ export function App() {
         order,
         personaName: persona?.name ?? '委託分身',
         personaUnitName: unit?.name ?? '未分類單位',
+        personaTitle: persona?.title || undefined,
         personaAvatarUrl: persona?.avatarUrl ?? null,
         baseLikes: ledgerEntry.baseLikes,
         bonusLikes: ledgerEntry.bonusLikes,
@@ -335,10 +452,112 @@ export function App() {
         bonusSummary,
         previousTotalLikes,
         newTotalLikes,
+        unlockedOrders,
       });
     } finally {
       setBusyOrderId(null);
     }
+  }
+
+  async function handleReopenOrder(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const reopened = await service.reopenOrder(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => (o.id === orderId ? reopened : o)),
+        ledger: prev.ledger.filter((entry) => entry.orderId !== orderId),
+      }));
+      playAcceptSound();
+      showToast(`${reopened.orderCode} 已退回「已承接」，並已撤回該筆結算讚數`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '退回已承接失敗');
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  async function handleCreateSeries(input: CreateSeriesInput) {
+    if (!service) return;
+    const { series, orders, attachments } = await service.createSeries(input);
+    setSnapshot((prev) => ({
+      ...prev,
+      series: [series, ...prev.series],
+      orders: [...orders, ...prev.orders],
+      attachments: [...prev.attachments, ...attachments],
+    }));
+    if (orders[0]?.status === 'accepted') {
+      playAcceptSound();
+    }
+    showToast(`已開立系列「${series.title}」（共 ${orders.length} 單）`);
+  }
+
+  async function handleUpdateSeries(
+    seriesId: string,
+    input: { title: string; description: string },
+  ) {
+    if (!service) return;
+    const updated = await service.updateSeries(seriesId, input);
+    setSnapshot((prev) => ({
+      ...prev,
+      series: prev.series.map((s) => (s.id === seriesId ? updated : s)),
+    }));
+    showToast(`已更新系列「${updated.title}」`);
+  }
+
+  async function handleAppendSeriesStep(
+    seriesId: string,
+    step: CreateSeriesStepInput,
+  ) {
+    if (!service) return;
+    const { order: appended, attachments } = await service.appendSeriesStep(
+      seriesId,
+      step,
+    );
+    setSnapshot((prev) => ({
+      ...prev,
+      orders: [appended, ...prev.orders],
+      attachments: [...prev.attachments, ...attachments],
+    }));
+    if (appended.status === 'accepted') {
+      playAcceptSound();
+    }
+    showToast(`已追加 ${appended.orderCode} 至系列尾端`);
+  }
+
+  async function handleReorderSeriesSteps(
+    seriesId: string,
+    orderedOrderIds: string[],
+  ) {
+    if (!service) return;
+    const updatedSeriesOrders = await service.reorderSeriesSteps(
+      seriesId,
+      orderedOrderIds,
+    );
+    const patchMap = new Map(updatedSeriesOrders.map((o) => [o.id, o]));
+    setSnapshot((prev) => ({
+      ...prev,
+      orders: prev.orders.map((o) => patchMap.get(o.id) ?? o),
+    }));
+  }
+
+  async function handleDeleteSeriesStep(orderId: string) {
+    if (!service) return;
+    const { deletedOrderId, updatedSeriesOrders, unlockedOrders } =
+      await service.deleteSeriesStep(orderId);
+    const patchMap = new Map<string, Order>([
+      ...updatedSeriesOrders.map((o): [string, Order] => [o.id, o]),
+      ...unlockedOrders.map((o): [string, Order] => [o.id, o]),
+    ]);
+    setSnapshot((prev) => ({
+      ...prev,
+      orders: prev.orders
+        .filter((o) => o.id !== deletedOrderId)
+        .map((o) => patchMap.get(o.id) ?? o),
+      attachments: prev.attachments.filter((a) => a.orderId !== deletedOrderId),
+    }));
+    showToast('已移除未釋出系列步驟並自動重整編號');
   }
 
   // Unit & Persona mutations
@@ -369,6 +588,7 @@ export function App() {
   async function handleCreatePersona(input: {
     unitId: string;
     name: string;
+    title?: string;
     description: string;
     avatarUrl?: string | null;
   }) {
@@ -383,6 +603,7 @@ export function App() {
     input: {
       unitId: string;
       name: string;
+      title?: string;
       description: string;
       avatarUrl?: string | null;
     },
@@ -545,7 +766,9 @@ export function App() {
         activeView={activeView}
         onSelectView={setActiveView}
         onOpenNewOrder={() => openFreshOrderModal()}
+        onOpenNewSeries={() => setCreateSeriesModalOpen(true)}
         totalLikes={totals.total}
+        unreadAcceptedCount={unreadAcceptedCount}
         baseLikes={totals.base}
         bonusLikes={totals.bonus}
         mode={service?.mode ?? 'local'}
@@ -571,6 +794,8 @@ export function App() {
                 personas={snapshot.personas}
                 units={snapshot.units}
                 orderTypes={snapshot.orderTypes}
+                series={snapshot.series}
+                attachments={snapshot.attachments}
                 busyOrderId={busyOrderId}
                 isEmptyWorkspace={isEmptyWorkspace}
                 onBootstrapStarter={() => handleBootstrapStarterSetup(true)}
@@ -582,10 +807,14 @@ export function App() {
                 onReturn={handleReturnOrder}
                 onFail={handleFailOrder}
                 onComplete={handleCompleteOrder}
+                onReopen={handleReopenOrder}
+                onMarkAcceptedRead={handleMarkAcceptedRead}
                 onReleaseNow={handleReleaseOrderNow}
                 onEditOrder={openEditOrderModal}
                 onCloneOrder={openCloneOrderModal}
                 onOpenNewOrder={() => openFreshOrderModal()}
+                onOpenNewSeries={() => setCreateSeriesModalOpen(true)}
+                onOpenSeriesDetail={(sid) => setActiveSeriesId(sid)}
               />
             )}
 
@@ -595,6 +824,7 @@ export function App() {
                 personas={snapshot.personas}
                 orders={snapshot.orders}
                 orderTypes={snapshot.orderTypes}
+                series={snapshot.series}
                 ledger={snapshot.ledger}
                 onCreateUnit={handleCreateUnit}
                 onRenameUnit={handleRenameUnit}
@@ -605,6 +835,7 @@ export function App() {
                 onUploadAvatar={handleUploadPersonaAvatar}
                 onQuickUpdateAvatar={handleQuickUpdatePersonaAvatar}
                 onOpenOrderForPersona={(pid) => openFreshOrderModal(pid)}
+                onOpenSeriesDetail={(sid) => setActiveSeriesId(sid)}
               />
             )}
 
@@ -635,6 +866,27 @@ export function App() {
         )}
       </main>
 
+      {activeSeriesSummary && (
+        <SeriesDetailModal
+          summary={activeSeriesSummary}
+          personas={snapshot.personas}
+          units={snapshot.units}
+          orderTypes={snapshot.orderTypes}
+          attachmentsByOrderId={attachmentsByOrderId}
+          busyOrderId={busyOrderId}
+          onClose={() => setActiveSeriesId(null)}
+          onUpdateSeries={handleUpdateSeries}
+          onOpenAppendStep={openAppendSeriesModal}
+          onReorderSteps={handleReorderSeriesSteps}
+          onDeleteStep={handleDeleteSeriesStep}
+          onReleaseNow={handleReleaseOrderNow}
+          onAccept={handleAcceptOrder}
+          onComplete={handleCompleteOrder}
+          onReopen={handleReopenOrder}
+          onEditOrder={openEditOrderModal}
+        />
+      )}
+
       {modalOpen && (
         <CreateOrderModal
           personas={snapshot.personas}
@@ -642,13 +894,22 @@ export function App() {
           orderTypes={snapshot.orderTypes}
           initialDraft={modalDraft}
           editingOrder={editingOrder}
+          existingAttachments={
+            editingOrder ? (attachmentsByOrderId.get(editingOrder.id) ?? []) : undefined
+          }
+          targetSeries={appendTargetSeries}
           clonedSourceCode={clonedSourceCode}
+          backdropClassName="modal-backdrop-elevated"
           onClose={() => {
             setModalOpen(false);
             setEditingOrder(null);
+            setAppendTargetSeries(null);
           }}
           onSubmit={handleCreateOrder}
           onUpdate={handleUpdateOrder}
+          onAppendSeriesStep={handleAppendSeriesStep}
+          onUploadAttachment={handleUploadOrderAttachment}
+          onDeleteAttachmentFile={handleDeleteOrderAttachmentFile}
           onNavigateToPersonas={() => setActiveView('personas')}
           onBootstrapStarter={() => handleBootstrapStarterSetup(false)}
           onCreateOrderType={handleCreateOrderType}
@@ -657,9 +918,27 @@ export function App() {
         />
       )}
 
+      {createSeriesModalOpen && (
+        <CreateSeriesModal
+          personas={snapshot.personas}
+          units={snapshot.units}
+          orderTypes={snapshot.orderTypes}
+          onClose={() => setCreateSeriesModalOpen(false)}
+          onSubmit={handleCreateSeries}
+          onNavigateToPersonas={() => setActiveView('personas')}
+          onBootstrapStarter={() => handleBootstrapStarterSetup(false)}
+          onCreateOrderType={handleCreateOrderType}
+          onUpdateOrderType={handleUpdateOrderType}
+          onDeleteOrderType={handleDeleteOrderType}
+          onUploadAttachment={handleUploadOrderAttachment}
+          onDeleteAttachmentFile={handleDeleteOrderAttachmentFile}
+        />
+      )}
+
       {settlement && (
         <SettlementModal
           settlement={settlement}
+          backdropClassName="modal-backdrop-top"
           onClose={() => {
             showToast(
               `${settlement.personaName} 送出 +${settlement.totalLikes.toLocaleString()} 👍 讚！`,

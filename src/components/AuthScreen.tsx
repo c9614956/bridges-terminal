@@ -1,29 +1,19 @@
 import { useState, type FormEvent } from 'react';
-import { Lock, LogIn, UserPlus } from 'lucide-react';
-import { signInWithEmail, signUpWithEmail } from '../lib/dataService';
+import { Lock, LogIn } from 'lucide-react';
+import { signInWithEmail } from '../lib/dataService';
 
 export function AuthScreen() {
-  const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
-    setNotice(null);
     setLoading(true);
     try {
-      if (mode === 'login') {
-        await signInWithEmail(email.trim(), password);
-      } else {
-        const res = await signUpWithEmail(email.trim(), password);
-        if (res.needsEmailConfirm) {
-          setNotice('帳號已建立！請到信箱點擊驗證連結後再回來登入。');
-        }
-      }
+      await signInWithEmail(email.trim(), password);
     } catch (err) {
       setError(err instanceof Error ? err.message : '驗證失敗，請檢查帳號與密碼');
     } finally {
@@ -41,33 +31,6 @@ export function AuthScreen() {
         <p className="page-subtitle" style={{ marginBottom: 20 }}>
           已連線 Supabase 雲端同步資料庫，請登入你的配送終端機帳號。
         </p>
-
-        <div className="segmented" style={{ marginBottom: 18 }}>
-          <button
-            type="button"
-            id="auth-tab-login"
-            className={`segment-btn ${mode === 'login' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('login');
-              setError(null);
-              setNotice(null);
-            }}
-          >
-            帳號登入
-          </button>
-          <button
-            type="button"
-            id="auth-tab-signup"
-            className={`segment-btn ${mode === 'signup' ? 'active' : ''}`}
-            onClick={() => {
-              setMode('signup');
-              setError(null);
-              setNotice(null);
-            }}
-          >
-            註冊新帳號
-          </button>
-        </div>
 
         <form className="form-grid" onSubmit={handleSubmit}>
           <div>
@@ -96,7 +59,7 @@ export function AuthScreen() {
               className="input-control"
               required
               minLength={6}
-              autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+              autoComplete="current-password"
               placeholder="••••••••"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
@@ -104,7 +67,6 @@ export function AuthScreen() {
           </div>
 
           {error && <div className="banner error">{error}</div>}
-          {notice && <div className="banner success">{notice}</div>}
 
           <button
             type="submit"
@@ -112,8 +74,8 @@ export function AuthScreen() {
             className="btn btn-primary btn-full"
             disabled={loading}
           >
-            {mode === 'login' ? <LogIn size={16} /> : <UserPlus size={16} />}
-            {loading ? '連線驗證中...' : mode === 'login' ? '登入終端機' : '建立終端機帳號'}
+            <LogIn size={16} />
+            {loading ? '連線驗證中...' : '登入終端機'}
           </button>
         </form>
 
@@ -130,7 +92,7 @@ export function AuthScreen() {
           }}
         >
           <Lock size={13} />
-          Row-Level Security 已啟用，資料僅限本人存取。
+          已鎖定公開註冊並啟用 Row-Level Security，僅限授權本人帳號存取。
         </div>
       </div>
     </div>

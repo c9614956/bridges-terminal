@@ -166,6 +166,7 @@ export function LikesLedgerView({
                       </td>
                       <td style={{ color: 'var(--text-secondary)' }}>
                         {unit?.name ?? '未分類'}
+                        {persona?.title?.trim() ? ` · ${persona.title.trim()}` : ''}
                       </td>
                       <td className="mono">{row.completedCount}</td>
                       <td className="mono">{row.baseLikes.toLocaleString()}</td>
@@ -236,10 +237,11 @@ export function LikesLedgerView({
                       </td>
                       <td>
                         {persona?.name ?? '未知分身'}
-                        {unit ? (
+                        {unit || persona?.title?.trim() ? (
                           <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
                             {' '}
-                            ({unit.name})
+                            ({unit?.name ?? '未分類'}
+                            {persona?.title?.trim() ? ` · ${persona.title.trim()}` : ''})
                           </span>
                         ) : null}
                       </td>

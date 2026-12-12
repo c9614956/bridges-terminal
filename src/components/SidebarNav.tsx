@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Award,
   ClipboardList,
+  Layers,
   Plus,
   Settings,
   ThumbsUp,
@@ -16,7 +17,9 @@ interface SidebarNavProps {
   activeView: AppView;
   onSelectView: (view: AppView) => void;
   onOpenNewOrder: () => void;
+  onOpenNewSeries: () => void;
   totalLikes: number;
+  unreadAcceptedCount?: number;
   baseLikes: number;
   bonusLikes: number;
   mode: DataMode;
@@ -29,7 +32,9 @@ export function SidebarNav({
   activeView,
   onSelectView,
   onOpenNewOrder,
+  onOpenNewSeries,
   totalLikes,
+  unreadAcceptedCount = 0,
   baseLikes,
   bonusLikes,
   mode,
@@ -148,6 +153,17 @@ export function SidebarNav({
           開立新訂單
         </button>
 
+        <button
+          type="button"
+          id="sidebar-btn-new-series"
+          className="btn btn-ghost btn-sm btn-full"
+          style={{ marginTop: -2 }}
+          onClick={onOpenNewSeries}
+        >
+          <Layers size={15} />
+          開立系列訂單
+        </button>
+
         <nav className="nav-list">
           {navItems.map((item) => {
             const Icon = item.icon;
@@ -161,6 +177,14 @@ export function SidebarNav({
               >
                 <Icon size={18} />
                 <span style={{ flex: 1 }}>{item.label}</span>
+                {item.id === 'board' && unreadAcceptedCount > 0 && (
+                  <span
+                    className="unread-dot-badge"
+                    aria-label={`未讀新承接訂單 ${unreadAcceptedCount} 筆`}
+                  >
+                    {unreadAcceptedCount}
+                  </span>
+                )}
                 {item.badge !== undefined && item.badge > 0 && (
                   <span className="tab-count">{item.badge}</span>
                 )}
@@ -199,10 +223,19 @@ export function SidebarNav({
               key={item.id}
               type="button"
               className={`mobile-tab ${activeView === item.id ? 'active' : ''}`}
+              style={{ position: 'relative' }}
               onClick={() => onSelectView(item.id)}
             >
               <Icon size={19} />
               <span>{item.shortLabel}</span>
+              {item.id === 'board' && unreadAcceptedCount > 0 && (
+                <span
+                  className="unread-dot-badge mobile-nav-unread"
+                  aria-label={`未讀新承接訂單 ${unreadAcceptedCount} 筆`}
+                >
+                  {unreadAcceptedCount}
+                </span>
+              )}
             </button>
           );
         })}

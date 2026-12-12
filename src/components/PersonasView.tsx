@@ -13,6 +13,7 @@ import type {
   ActiveBoardStatus,
   LikesLedgerEntry,
   Order,
+  OrderSeries,
   OrderType,
   Persona,
   Unit,
@@ -27,6 +28,7 @@ interface PersonasViewProps {
   personas: Persona[];
   orders: Order[];
   orderTypes: OrderType[];
+  series?: OrderSeries[];
   ledger: LikesLedgerEntry[];
   onCreateUnit: (name: string) => Promise<void>;
   onRenameUnit: (id: string, name: string) => Promise<void>;
@@ -34,6 +36,7 @@ interface PersonasViewProps {
   onCreatePersona: (input: {
     unitId: string;
     name: string;
+    title: string;
     description: string;
     avatarUrl?: string | null;
   }) => Promise<Persona>;
@@ -42,6 +45,7 @@ interface PersonasViewProps {
     input: {
       unitId: string;
       name: string;
+      title: string;
       description: string;
       avatarUrl?: string | null;
     },
@@ -50,6 +54,7 @@ interface PersonasViewProps {
   onUploadAvatar: (file: File) => Promise<string>;
   onQuickUpdateAvatar: (personaId: string, file: File | null) => Promise<void>;
   onOpenOrderForPersona: (personaId: string) => void;
+  onOpenSeriesDetail?: (seriesId: string) => void;
 }
 
 export function PersonasView({
@@ -57,6 +62,7 @@ export function PersonasView({
   personas,
   orders,
   orderTypes,
+  series = [],
   ledger,
   onCreateUnit,
   onRenameUnit,
@@ -67,6 +73,7 @@ export function PersonasView({
   onUploadAvatar,
   onQuickUpdateAvatar,
   onOpenOrderForPersona,
+  onOpenSeriesDetail,
 }: PersonasViewProps) {
   const [newUnitName, setNewUnitName] = useState('');
   const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
@@ -81,6 +88,7 @@ export function PersonasView({
 
   const [editingPersonaId, setEditingPersonaId] = useState<string | null>(null);
   const [personaName, setPersonaName] = useState('');
+  const [personaTitle, setPersonaTitle] = useState('');
   const [personaUnitId, setPersonaUnitId] = useState(units[0]?.id ?? '');
   const [personaDesc, setPersonaDesc] = useState('');
   const [personaAvatarUrl, setPersonaAvatarUrl] = useState<string | null>(null);
@@ -165,6 +173,7 @@ export function PersonasView({
   function startEditPersona(persona: Persona) {
     setEditingPersonaId(persona.id);
     setPersonaName(persona.name);
+    setPersonaTitle(persona.title ?? '');
     setPersonaUnitId(persona.unitId);
     setPersonaDesc(persona.description);
     setPersonaAvatarUrl(persona.avatarUrl);
@@ -174,6 +183,7 @@ export function PersonasView({
   function resetPersonaForm() {
     setEditingPersonaId(null);
     setPersonaName('');
+    setPersonaTitle('');
     setPersonaUnitId(units[0]?.id ?? '');
     setPersonaDesc('');
     setPersonaAvatarUrl(null);
@@ -237,6 +247,7 @@ export function PersonasView({
         await onUpdatePersona(editingPersonaId, {
           unitId: chosenUnitId,
           name: personaName,
+          title: personaTitle,
           description: personaDesc,
           avatarUrl: personaAvatarUrl,
         });
@@ -245,6 +256,7 @@ export function PersonasView({
         const created = await onCreatePersona({
           unitId: chosenUnitId,
           name: personaName,
+          title: personaTitle,
           description: personaDesc,
           avatarUrl: personaAvatarUrl,
         });
@@ -465,6 +477,21 @@ export function PersonasView({
               </div>
 
               <div>
+                <label className="field-label" htmlFor="persona-title-input">
+                  職位／頭銜（選填）
+                </label>
+                <input
+                  id="persona-title-input"
+                  type="text"
+                  className="input-control"
+                  placeholder="例：店長、專案經理、媽媽、家庭總管"
+                  maxLength={40}
+                  value={personaTitle}
+                  onChange={(e) => setPersonaTitle(e.target.value)}
+                />
+              </div>
+
+              <div>
                 <label className="field-label" htmlFor="persona-desc-input">
                   角色定位說明（選填）
                 </label>
@@ -536,6 +563,7 @@ export function PersonasView({
                           <div className="persona-name">{persona.name}</div>
                           <div className="persona-unit">
                             {unit?.name ?? '未分類單位'}
+                            {persona.title?.trim() ? ` · ${persona.title.trim()}` : ''}
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: 2 }}>
@@ -623,6 +651,7 @@ export function PersonasView({
                     name={selectedPersona.name}
                     avatarUrl={selectedPersona.avatarUrl}
                     size="xl"
+                    enableLightbox
                   />
                   <div>
                     <h2 className="panel-title" style={{ marginBottom: 2 }}>
@@ -630,6 +659,9 @@ export function PersonasView({
                     </h2>
                     <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
                       所屬單位：{unitById.get(selectedPersona.unitId)?.name ?? '未分類'}
+                      {selectedPersona.title?.trim()
+                        ? ` · ${selectedPersona.title.trim()}`
+                        : ''}
                     </div>
                     {selectedPersona.description && (
                       <div style={{ fontSize: 13, color: 'var(--text-muted)', marginTop: 4 }}>
@@ -751,6 +783,9 @@ export function PersonasView({
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   {selectedPersonaOrders.map((order) => {
                     const type = typeById.get(order.orderTypeId);
+                    const matchedSeries = order.seriesId
+                      ? series.find((s) => s.id === order.seriesId)
+                      : undefined;
                     const statusLabel =
                       order.status === 'scheduled'
                         ? '未釋出'
@@ -785,6 +820,21 @@ export function PersonasView({
                             Lv.{order.difficulty} (👍 {order.baseLikes})
                           </span>
                         </div>
+                        {matchedSeries && (
+                          <div>
+                            <button
+                              type="button"
+                              className="series-pill"
+                              onClick={() =>
+                                onOpenSeriesDetail &&
+                                order.seriesId &&
+                                onOpenSeriesDetail(order.seriesId)
+                              }
+                            >
+                              系列第 {order.seriesPosition} 單 · {matchedSeries.title}
+                            </button>
+                          </div>
+                        )}
                         <div style={{ fontWeight: 600 }}>{order.title}</div>
                         <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                           開單：{formatTaiwanDateTime(order.createdAt)}

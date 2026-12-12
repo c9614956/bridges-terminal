@@ -18,10 +18,15 @@ interface FloatingParticle {
 
 interface SettlementModalProps {
   settlement: SettlementPayload;
+  backdropClassName?: string;
   onClose: () => void;
 }
 
-export function SettlementModal({ settlement, onClose }: SettlementModalProps) {
+export function SettlementModal({
+  settlement,
+  backdropClassName = 'modal-backdrop-top',
+  onClose,
+}: SettlementModalProps) {
   const awardedTotal = settlement.totalLikes;
   const [displayAwarded, setDisplayAwarded] = useState(0);
   const [displayGrandTotal, setDisplayGrandTotal] = useState(
@@ -144,7 +149,7 @@ export function SettlementModal({ settlement, onClose }: SettlementModalProps) {
   return (
     <div
       id="settlement-modal"
-      className="modal-backdrop"
+      className={`modal-backdrop ${backdropClassName}`.trim()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="settlement-modal-title"
@@ -178,7 +183,8 @@ export function SettlementModal({ settlement, onClose }: SettlementModalProps) {
           />
           <div style={{ minWidth: 0, flex: 1 }}>
             <div className="mono" style={{ fontSize: 12, color: 'var(--accent-cyan)' }}>
-              {settlement.order.orderCode} · {settlement.personaName}（{settlement.personaUnitName}）
+              {settlement.order.orderCode} · {settlement.personaName}（{settlement.personaUnitName}
+              {settlement.personaTitle?.trim() ? ` · ${settlement.personaTitle.trim()}` : ''}）
             </div>
             <div style={{ fontSize: 17, fontWeight: 700, marginTop: 2 }}>
               {settlement.order.title}
@@ -237,6 +243,17 @@ export function SettlementModal({ settlement, onClose }: SettlementModalProps) {
             {displayGrandTotal.toLocaleString()} 讚
           </span>
         </div>
+
+        {settlement.unlockedOrders && settlement.unlockedOrders.length > 0 && (
+          <div className="banner cyan" id="settlement-unlocked-banner" style={{ marginTop: 12 }}>
+            {settlement.unlockedOrders.map((u) => (
+              <div key={u.id}>
+                🔓 已自動解鎖系列下一單：<strong>{u.orderCode}</strong> — {u.title}
+                {u.status === 'accepted' ? '（已自動強制承接）' : '（已進入待承接）'}
+              </div>
+            ))}
+          </div>
+        )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 14 }}>
           <button

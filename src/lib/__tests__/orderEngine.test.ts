@@ -4,12 +4,17 @@ import {
   buildCloneDraft,
   completeOrder,
   computePersonaStats,
+  computeSeriesSummary,
+  createAppendedSeriesOrder,
   createOrderRecord,
+  createSeriesRecords,
   evaluateBonusLikes,
   failOrderManually,
   getBaseLikesForDifficulty,
+  markOrderAcceptedRead,
   reconcileOverdueOrders,
   releaseOrderNow,
+  reopenCompletedOrder,
   returnOrderToAvailable,
   sortOrders,
   updateOrderRecord,
@@ -454,6 +459,7 @@ describe('Sorting & Persona Statistics', () => {
     recurringRuleId: null,
     clonedFromOrderId: null,
     currentVersion: 1,
+    acceptedUnread: false,
     ...partial,
   });
 
@@ -495,6 +501,7 @@ describe('Sorting & Persona Statistics', () => {
         id: 'p1',
         unitId: 'u1',
         name: '蝦皮賣家',
+        title: '店長',
         description: '',
         avatarUrl: null,
         createdAt: '2026-12-01T00:00:00Z',
@@ -526,5 +533,408 @@ describe('Sorting & Persona Statistics', () => {
     expect(stats['p1'].baseLikesGiven).toBe(100);
     expect(stats['p1'].bonusLikesGiven).toBe(20);
     expect(stats['p1'].totalLikesGiven).toBe(120);
+  });
+});
+
+describe('Wave 2: Reopen Completed Orders & Series Orders Engine', () => {
+  const baseNow = new Date('2026-12-10T10:00:00+08:00');
+
+  it('reopenCompletedOrder reverts completed order back to accepted and rejects overdue timed orders', () => {
+    const timed = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '限時結案單',
+        description: '',
+        difficulty: 4,
+        isTimed: true,
+        autoAccept: false,
+        deadlineDate: '2026-12-12',
+      },
+      1,
+      baseNow,
+    );
+    const { order: completed } = completeOrder(
+      acceptOrder(timed, baseNow),
+      new Date('2026-12-10T12:00:00+08:00'),
+    );
+    expect(completed.awardedBaseLikes).toBe(50);
+
+    const reopened = reopenCompletedOrder(
+      completed,
+      new Date('2026-12-11T09:00:00+08:00'),
+    );
+    expect(reopened.status).toBe('accepted');
+    expect(reopened.endedAt).toBeNull();
+    expect(reopened.awardedBaseLikes).toBe(0);
+    expect(reopened.awardedBonusLikes).toBe(0);
+
+    expect(() =>
+      reopenCompletedOrder(completed, new Date('2026-12-13T01:00:00+08:00')),
+    ).toThrow(/截止時間/);
+  });
+
+  it('createSeriesRecords sets step 1 active and steps 2+ scheduled, and unlocks step 2 upon completion + releaseDate', () => {
+    const { series, orders } = createSeriesRecords(
+      {
+        personaId: 'p1',
+        title: '開店籌備系列',
+        description: '依序完成步驟',
+        steps: [
+          {
+            orderTypeId: 't1',
+            title: '步驟一：註冊賣場',
+            description: '',
+            difficulty: 3,
+            isTimed: false,
+            autoAccept: false,
+            releaseNextOnFailOrExpire: false,
+          },
+          {
+            orderTypeId: 't1',
+            title: '步驟二：上架商品',
+            description: '',
+            difficulty: 5,
+            isTimed: false,
+            autoAccept: false,
+            releaseDate: '2026-12-15',
+            bonusMode: 'decay_from_release',
+            bonusInitial: 40,
+            bonusDecayPerDay: 10,
+            releaseNextOnFailOrExpire: false,
+          },
+          {
+            orderTypeId: 't1',
+            title: '步驟三：開幕促銷',
+            description: '',
+            difficulty: 6,
+            isTimed: true,
+            autoAccept: true,
+            deadlineDate: '2026-12-20',
+            releaseNextOnFailOrExpire: false,
+          },
+        ],
+      },
+      10,
+      baseNow,
+    );
+
+    expect(orders.map((o) => o.orderCode)).toEqual(['ORD-010', 'ORD-011', 'ORD-012']);
+    expect(orders[0].status).toBe('available');
+    expect(orders[1].status).toBe('scheduled');
+    expect(orders[2].status).toBe('scheduled');
+
+    // Step 1 untimed, Step 3 timed => whole series is a timed series
+    const summary = computeSeriesSummary(series, orders);
+    expect(summary.isTimedSeries).toBe(true);
+    expect(summary.finalDeadlineStepPosition).toBe(3);
+    expect(summary.finalDeadlineAt).toBe(buildTaiwanDeadlineIso('2026-12-20'));
+
+    // Complete step 1 before step 2 releaseDate (2026-12-15) -> step 2 remains scheduled
+    const accepted1 = acceptOrder(orders[0], baseNow);
+    const { order: done1 } = completeOrder(accepted1, new Date('2026-12-12T10:00:00+08:00'));
+    const recBeforeRelease = reconcileOverdueOrders(
+      [done1, orders[1], orders[2]],
+      new Date('2026-12-12T10:05:00+08:00'),
+    );
+    expect(recBeforeRelease.orders[1].status).toBe('scheduled');
+
+    // Reach releaseDate 2026-12-15 -> step 2 unlocks cleanly, step 3 stays scheduled
+    const recOnRelease = reconcileOverdueOrders(
+      recBeforeRelease.orders,
+      new Date('2026-12-15T01:00:00+08:00'),
+    );
+    expect(recOnRelease.orders[1].status).toBe('available');
+    expect(recOnRelease.orders[2].status).toBe('scheduled');
+
+    // Complete step 2 -> step 3 unlocks immediately and autoAccept triggers!
+    const accepted2 = acceptOrder(recOnRelease.orders[1], new Date('2026-12-15T10:00:00+08:00'));
+    const { order: done2 } = completeOrder(accepted2, new Date('2026-12-15T12:00:00+08:00'));
+    const recStep3 = reconcileOverdueOrders(
+      [recOnRelease.orders[0], done2, recOnRelease.orders[2]],
+      new Date('2026-12-15T12:01:00+08:00'),
+    );
+    expect(recStep3.orders[2].status).toBe('accepted');
+    expect(recStep3.orders[2].releaseAt).toBeTruthy();
+  });
+
+  it('respects releaseNextOnFailOrExpire flag when a series order fails or auto-expires', () => {
+    const { orders: blockingOrders } = createSeriesRecords(
+      {
+        personaId: 'p1',
+        title: '嚴格前置系列',
+        description: '',
+        steps: [
+          {
+            orderTypeId: 't1',
+            title: '前單（失敗則阻擋）',
+            description: '',
+            difficulty: 2,
+            isTimed: true,
+            autoAccept: false,
+            deadlineDate: '2026-12-11',
+            releaseNextOnFailOrExpire: false,
+          },
+          {
+            orderTypeId: 't1',
+            title: '後單',
+            description: '',
+            difficulty: 2,
+            isTimed: false,
+            autoAccept: false,
+            releaseNextOnFailOrExpire: false,
+          },
+        ],
+      },
+      1,
+      baseNow,
+    );
+
+    const { orders: passingOrders } = createSeriesRecords(
+      {
+        personaId: 'p1',
+        title: '容錯續放系列',
+        description: '',
+        steps: [
+          {
+            orderTypeId: 't1',
+            title: '前單（失敗仍續放）',
+            description: '',
+            difficulty: 2,
+            isTimed: true,
+            autoAccept: true,
+            deadlineDate: '2026-12-11',
+            releaseNextOnFailOrExpire: true,
+          },
+          {
+            orderTypeId: 't1',
+            title: '後單（含遞減獎勵）',
+            description: '',
+            difficulty: 2,
+            isTimed: false,
+            autoAccept: false,
+            bonusMode: 'decay_from_release',
+            bonusInitial: 30,
+            bonusDecayPerDay: 5,
+            releaseNextOnFailOrExpire: false,
+          },
+        ],
+      },
+      10,
+      baseNow,
+    );
+
+    // Blocking series auto-expires step 1 -> step 2 stays scheduled
+    const recBlock = reconcileOverdueOrders(
+      blockingOrders,
+      new Date('2026-12-12T01:00:00+08:00'),
+    );
+    expect(recBlock.orders[0].status).toBe('expired');
+    expect(recBlock.orders[1].status).toBe('scheduled');
+
+    // Manual fail on容錯系列 unlocks step 2 and stamps releaseAt for decay_from_release
+    const failed = failOrderManually(passingOrders[0], new Date('2026-12-11T10:00:00+08:00'));
+    const recPass = reconcileOverdueOrders(
+      [failed, passingOrders[1]],
+      new Date('2026-12-11T10:01:00+08:00'),
+    );
+    expect(recPass.orders[1].status).toBe('available');
+    expect(recPass.orders[1].releaseAt).toBe('2026-12-11T02:01:00.000Z');
+  });
+
+  it('createAppendedSeriesOrder appends to end and only unlocks if prior last order is already satisfied', () => {
+    const { series, orders } = createSeriesRecords(
+      {
+        personaId: 'p1',
+        title: '動態追加測試',
+        description: '',
+        steps: [
+          {
+            orderTypeId: 't1',
+            title: '第一步',
+            description: '',
+            difficulty: 2,
+            isTimed: false,
+            autoAccept: false,
+            releaseNextOnFailOrExpire: false,
+          },
+        ],
+      },
+      1,
+      baseNow,
+    );
+
+    // Step 1 still available -> appended step 2 must stay scheduled
+    const appendedLocked = createAppendedSeriesOrder(
+      series,
+      orders,
+      {
+        orderTypeId: 't1',
+        title: '第二步',
+        description: '',
+        difficulty: 3,
+        isTimed: false,
+        autoAccept: false,
+        releaseNextOnFailOrExpire: false,
+      },
+      2,
+      baseNow,
+    );
+    expect(appendedLocked.seriesPosition).toBe(2);
+    expect(appendedLocked.status).toBe('scheduled');
+
+    // Complete step 1 & step 2 -> appended step 3 unlocks immediately as available
+    const done1 = completeOrder(acceptOrder(orders[0], baseNow), baseNow).order;
+    const done2 = completeOrder(
+      acceptOrder({ ...appendedLocked, status: 'available' }, baseNow),
+      baseNow,
+    ).order;
+    const appendedUnlocked = createAppendedSeriesOrder(
+      series,
+      [done1, done2],
+      {
+        orderTypeId: 't1',
+        title: '第三步',
+        description: '',
+        difficulty: 4,
+        isTimed: false,
+        autoAccept: false,
+        releaseNextOnFailOrExpire: false,
+      },
+      3,
+      baseNow,
+    );
+    expect(appendedUnlocked.seriesPosition).toBe(3);
+    expect(appendedUnlocked.status).toBe('available');
+  });
+
+  it('promotes available order to accepted with acceptedUnread when edited to autoAccept', () => {
+    const manualOrder = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '手動轉強制測試單',
+        description: '',
+        difficulty: 3,
+        isTimed: false,
+        autoAccept: false,
+      },
+      101,
+      baseNow,
+    );
+    expect(manualOrder.status).toBe('available');
+    expect(manualOrder.acceptedUnread).toBe(false);
+
+    const editNow = new Date('2026-12-10T11:30:00+08:00');
+    const promoted = updateOrderRecord(
+      manualOrder,
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '手動轉強制測試單',
+        description: '改為限時自動接',
+        difficulty: 3,
+        isTimed: true,
+        autoAccept: true,
+        deadlineDate: '2026-12-18',
+      },
+      editNow,
+    );
+    expect(promoted.status).toBe('accepted');
+    expect(promoted.acceptedAt).toBe(editNow.toISOString());
+    expect(promoted.acceptedUnread).toBe(true);
+
+    // Subsequent edits preserve read state once dismissed
+    const readOrder = markOrderAcceptedRead(promoted);
+    expect(readOrder.acceptedUnread).toBe(false);
+    const editedAgain = updateOrderRecord(
+      readOrder,
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '手動轉強制測試單（微調）',
+        description: '保留已讀狀態',
+        difficulty: 3,
+        isTimed: true,
+        autoAccept: true,
+        deadlineDate: '2026-12-18',
+      },
+      editNow,
+    );
+    expect(editedAgain.status).toBe('accepted');
+    expect(editedAgain.acceptedUnread).toBe(false);
+  });
+
+  it('tracks acceptedUnread across manual accept, releaseNow, reopen, and dismissal', () => {
+    const availableOrder = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '手動承接紅點測試',
+        description: '',
+        difficulty: 2,
+        isTimed: false,
+        autoAccept: false,
+      },
+      102,
+      baseNow,
+    );
+    const accepted = acceptOrder(availableOrder, baseNow);
+    expect(accepted.acceptedUnread).toBe(true);
+
+    const read = markOrderAcceptedRead(accepted);
+    expect(read.acceptedUnread).toBe(false);
+    expect(markOrderAcceptedRead(read)).toBe(read);
+
+    const scheduledAuto = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '未來強制單釋出測試',
+        description: '',
+        difficulty: 2,
+        isTimed: true,
+        autoAccept: true,
+        releaseDate: '2026-12-20',
+        deadlineDate: '2026-12-25',
+      },
+      103,
+      baseNow,
+    );
+    expect(scheduledAuto.acceptedUnread).toBe(false);
+    const releasedAuto = releaseOrderNow(scheduledAuto, baseNow);
+    expect(releasedAuto.status).toBe('accepted');
+    expect(releasedAuto.acceptedUnread).toBe(true);
+
+    const completed = completeOrder(releasedAuto, baseNow).order;
+    expect(completed.acceptedUnread).toBe(false);
+
+    const reopened = reopenCompletedOrder(completed, baseNow);
+    expect(reopened.status).toBe('accepted');
+    expect(reopened.acceptedUnread).toBe(true);
+  });
+
+  it('clears acceptedUnread on returnToAvailable, failOrderManually, and overdue fail', () => {
+    const timedAuto = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '狀態結束清除紅點',
+        description: '',
+        difficulty: 2,
+        isTimed: true,
+        autoAccept: true,
+        deadlineDate: '2026-12-12',
+      },
+      104,
+      baseNow,
+    );
+    expect(timedAuto.acceptedUnread).toBe(true);
+    expect(returnOrderToAvailable(timedAuto).acceptedUnread).toBe(false);
+    expect(failOrderManually(timedAuto, baseNow).acceptedUnread).toBe(false);
+
+    const rec = reconcileOverdueOrders([timedAuto], new Date('2026-12-13T01:00:00+08:00'));
+    expect(rec.orders[0].status).toBe('failed');
+    expect(rec.orders[0].acceptedUnread).toBe(false);
   });
 });

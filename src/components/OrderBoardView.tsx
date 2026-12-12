@@ -9,6 +9,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Layers,
   Play,
   Plus,
   RotateCcw,
@@ -22,20 +23,28 @@ import {
 import type {
   BoardTabStatus,
   Order,
+  OrderAttachment,
+  OrderSeries,
   OrderType,
   Persona,
+  SeriesSummary,
   SortDirection,
   SortField,
   Unit,
 } from '../types/domain';
 import { ALL_STATUS_META, BOARD_STATUS_ORDER, STATUS_META } from '../lib/constants';
-import { evaluateBonusLikes, sortOrders } from '../lib/orderEngine';
+import {
+  computeSeriesSummary,
+  evaluateBonusLikes,
+  sortOrders,
+} from '../lib/orderEngine';
 import {
   formatCountdownHint,
   formatReleaseCountdown,
   formatTaiwanDate,
   formatTaiwanDateTime,
 } from '../lib/taiwanTime';
+import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
 
@@ -44,6 +53,8 @@ interface OrderBoardViewProps {
   personas: Persona[];
   units: Unit[];
   orderTypes: OrderType[];
+  series?: OrderSeries[];
+  attachments?: OrderAttachment[];
   busyOrderId: string | null;
   isEmptyWorkspace?: boolean;
   onBootstrapStarter?: () => Promise<void>;
@@ -58,10 +69,14 @@ interface OrderBoardViewProps {
   onReturn: (orderId: string) => void;
   onFail: (orderId: string) => void;
   onComplete: (orderId: string) => void;
+  onReopen: (orderId: string) => void;
+  onMarkAcceptedRead: (orderId: string) => void;
   onReleaseNow: (orderId: string) => void;
   onEditOrder: (order: Order) => void;
   onCloneOrder: (order: Order) => void;
   onOpenNewOrder: () => void;
+  onOpenNewSeries: () => void;
+  onOpenSeriesDetail: (seriesId: string) => void;
 }
 
 export function OrderBoardView({
@@ -69,6 +84,8 @@ export function OrderBoardView({
   personas,
   units,
   orderTypes,
+  series = [],
+  attachments = [],
   busyOrderId,
   isEmptyWorkspace = false,
   onBootstrapStarter,
@@ -80,10 +97,14 @@ export function OrderBoardView({
   onReturn,
   onFail,
   onComplete,
+  onReopen,
+  onMarkAcceptedRead,
   onReleaseNow,
   onEditOrder,
   onCloneOrder,
   onOpenNewOrder,
+  onOpenNewSeries,
+  onOpenSeriesDetail,
 }: OrderBoardViewProps) {
   const [activeStatus, setActiveStatus] = useState<BoardTabStatus>('available');
   const [showFutureOrders, setShowFutureOrders] = useState(false);
@@ -93,6 +114,7 @@ export function OrderBoardView({
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [bootstrapping, setBootstrapping] = useState(false);
   const [typeModalOpen, setTypeModalOpen] = useState(false);
+  const [seriesListOpen, setSeriesListOpen] = useState(false);
 
   const personaById = useMemo(
     () => new Map(personas.map((p) => [p.id, p])),
@@ -103,6 +125,23 @@ export function OrderBoardView({
     () => new Map(orderTypes.map((t) => [t.id, t])),
     [orderTypes],
   );
+  const seriesSummaries = useMemo(
+    () => series.map((s) => computeSeriesSummary(s, orders)),
+    [series, orders],
+  );
+  const seriesSummaryById = useMemo(
+    () => new Map<string, SeriesSummary>(seriesSummaries.map((sum) => [sum.series.id, sum])),
+    [seriesSummaries],
+  );
+  const attachmentsByOrderId = useMemo(() => {
+    const map = new Map<string, OrderAttachment[]>();
+    for (const att of attachments) {
+      const list = map.get(att.orderId) ?? [];
+      list.push(att);
+      map.set(att.orderId, list);
+    }
+    return map;
+  }, [attachments]);
 
   const statusCounts = useMemo(() => {
     const counts: Record<BoardTabStatus, number> = {
@@ -118,6 +157,13 @@ export function OrderBoardView({
     }
     return counts;
   }, [orders]);
+
+  const unreadAcceptedCount = useMemo(
+    () =>
+      orders.filter((order) => order.status === 'accepted' && order.acceptedUnread)
+        .length,
+    [orders],
+  );
 
   const displayedOrders = useMemo(() => {
     const filtered = orders.filter((order) => {
@@ -172,6 +218,25 @@ export function OrderBoardView({
           </button>
           <button
             type="button"
+            id="btn-open-series-list"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setSeriesListOpen(true)}
+          >
+            <Layers size={15} />
+            <span>系列總覽</span>
+            <span className="tab-count">{series.length}</span>
+          </button>
+          <button
+            type="button"
+            id="btn-new-series-order"
+            className="btn btn-ghost"
+            onClick={onOpenNewSeries}
+          >
+            <Layers size={15} />
+            開立系列訂單
+          </button>
+          <button
+            type="button"
             className="btn btn-primary"
             onClick={onOpenNewOrder}
           >
@@ -200,6 +265,15 @@ export function OrderBoardView({
             >
               <span>{meta.label}</span>
               <span className="tab-count">{statusCounts[statusKey]}</span>
+              {statusKey === 'accepted' && unreadAcceptedCount > 0 && (
+                <span
+                  id="tab-accepted-unread-badge"
+                  className="unread-dot-badge"
+                  aria-label={`未讀新訂單 ${unreadAcceptedCount} 筆`}
+                >
+                  {unreadAcceptedCount}
+                </span>
+              )}
             </button>
           );
         })}
@@ -221,7 +295,8 @@ export function OrderBoardView({
               const unit = unitById.get(persona.unitId);
               return (
                 <option key={persona.id} value={persona.id}>
-                  {persona.name}（{unit?.name ?? '未分類'}）
+                  {persona.name}（{unit?.name ?? '未分類'}
+                  {persona.title?.trim() ? ` · ${persona.title.trim()}` : ''}）
                 </option>
               );
             })}
@@ -353,6 +428,10 @@ export function OrderBoardView({
             const persona = personaById.get(order.personaId);
             const unit = persona ? unitById.get(persona.unitId) : undefined;
             const orderType = typeById.get(order.orderTypeId);
+            const orderSeriesSummary = order.seriesId
+              ? seriesSummaryById.get(order.seriesId)
+              : undefined;
+            const orderAttachments = attachmentsByOrderId.get(order.id) ?? [];
             const isBusy = busyOrderId === order.id;
 
             const countdown =
@@ -383,17 +462,31 @@ export function OrderBoardView({
             const secondTimeValue = isFinalized
               ? formatTaiwanDateTime(order.endedAt)
               : order.status === 'scheduled'
-                ? formatTaiwanDateTime(order.releaseAt)
+                ? order.releaseAt
+                  ? formatTaiwanDateTime(order.releaseAt)
+                  : '待前單完成解鎖'
                 : order.isTimed
                   ? formatTaiwanDateTime(order.deadlineAt)
                   : '無限時';
 
+            const isUnreadAccepted =
+              order.status === 'accepted' && order.acceptedUnread;
+
             return (
               <article
                 key={order.id}
-                className={`order-card status-${order.status}`}
+                className={`order-card status-${order.status}${
+                  isUnreadAccepted ? ' unread-accepted' : ''
+                }`}
                 data-order-code={order.orderCode}
+                title={isUnreadAccepted ? '點擊卡片標記為已讀' : undefined}
+                onClick={
+                  isUnreadAccepted ? () => onMarkAcceptedRead(order.id) : undefined
+                }
               >
+                {isUnreadAccepted && (
+                  <span className="order-unread-triangle" aria-hidden="true" />
+                )}
                 <div className="order-card-top">
                   <div className="order-code-group">
                     <span className="order-code">{order.orderCode}</span>
@@ -428,6 +521,34 @@ export function OrderBoardView({
                   </div>
                 </div>
 
+                {orderSeriesSummary && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="series-pill"
+                      data-series-id={order.seriesId ?? undefined}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (order.seriesId) onOpenSeriesDetail(order.seriesId);
+                      }}
+                    >
+                      <Layers size={12} />
+                      <span>
+                        系列 {order.seriesPosition}/{orderSeriesSummary.totalCount} ·{' '}
+                        {orderSeriesSummary.series.title}
+                      </span>
+                    </button>
+                    {orderSeriesSummary.isTimedSeries &&
+                      !isFinalized &&
+                      orderSeriesSummary.finalDeadlineAt && (
+                        <span className="flag-tag timed-series">
+                          限時系列 · 最終截止{' '}
+                          {formatTaiwanDateTime(orderSeriesSummary.finalDeadlineAt)}
+                        </span>
+                      )}
+                  </div>
+                )}
+
                 <div>
                   <h2 className="order-title">{order.title}</h2>
                   {order.description && (
@@ -437,12 +558,43 @@ export function OrderBoardView({
                   )}
                 </div>
 
+                {orderAttachments.length > 0 && (
+                  <div
+                    className="order-attachments-strip"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {orderAttachments.map((att) => (
+                      <HoverImageTrigger
+                        key={att.id}
+                        src={att.publicUrl}
+                        alt={att.fileName}
+                        caption={`${order.orderCode} 附件：${att.fileName}`}
+                        previewMaxSize={400}
+                        enableLightboxOnClick
+                        className="attachment-thumb-btn"
+                      >
+                        <img
+                          src={att.publicUrl}
+                          alt={att.fileName}
+                          className="attachment-thumb-img"
+                        />
+                      </HoverImageTrigger>
+                    ))}
+                  </div>
+                )}
+
                 <div className="order-flags">
                   {order.status === 'scheduled' && order.releaseAt && (
                     <span className="flag-tag scheduled">
                       <CalendarClock size={11} />
                       預定 {formatTaiwanDate(order.releaseAt)} 釋出（
                       {formatReleaseCountdown(order.releaseAt)}）
+                    </span>
+                  )}
+                  {order.status === 'scheduled' && order.seriesId && !order.releaseAt && (
+                    <span className="flag-tag scheduled">
+                      <CalendarClock size={11} />
+                      待前置任務完成解鎖（系列第 {order.seriesPosition} 單）
                     </span>
                   )}
                   {order.isTimed ? (
@@ -467,6 +619,9 @@ export function OrderBoardView({
                         : `首日 +${order.bonusInitial} / 日減 ${order.bonusDecayPerDay}`}
                     </span>
                   )}
+                  {order.releaseNextOnFailOrExpire && (
+                    <span className="flag-tag">失敗／過期續放下一單</span>
+                  )}
                   {order.clonedFromOrderId && (
                     <span className="flag-tag">重發新單</span>
                   )}
@@ -484,6 +639,7 @@ export function OrderBoardView({
                     </span>
                     <span className="persona-unit">
                       所屬單位：{unit?.name ?? '未分類'}
+                      {persona?.title?.trim() ? ` · ${persona.title.trim()}` : ''}
                     </span>
                   </div>
                 </div>
@@ -501,7 +657,10 @@ export function OrderBoardView({
                   </div>
                 </div>
 
-                <div className="order-actions">
+                <div
+                  className="order-actions"
+                  onClick={(e) => e.stopPropagation()}
+                >
                   {order.status === 'scheduled' && (
                     <button
                       type="button"
@@ -557,6 +716,19 @@ export function OrderBoardView({
                     </>
                   )}
 
+                  {order.status === 'completed' && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-action="reopen-order"
+                      disabled={isBusy}
+                      onClick={() => onReopen(order.id)}
+                    >
+                      <RotateCcw size={14} />
+                      退回已承接
+                    </button>
+                  )}
+
                   {isEditable && (
                     <button
                       type="button"
@@ -584,6 +756,107 @@ export function OrderBoardView({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {seriesListOpen && (
+        <div
+          id="series-directory-modal"
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="series-directory-title"
+        >
+          <div className="modal-dialog">
+            <div className="modal-header">
+              <div>
+                <div className="page-eyebrow">ORDER SERIES DIRECTORY</div>
+                <h2 id="series-directory-title" className="modal-title">
+                  系列訂單總覽
+                </h2>
+              </div>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="關閉系列總覽"
+                onClick={() => setSeriesListOpen(false)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            {seriesSummaries.length === 0 ? (
+              <div className="empty-state">
+                <p style={{ margin: '0 0 12px' }}>目前尚未開立任何系列訂單。</p>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setSeriesListOpen(false);
+                    onOpenNewSeries();
+                  }}
+                >
+                  <Plus size={14} />
+                  開立第一個系列訂單
+                </button>
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {seriesSummaries.map((sum) => {
+                  const p = personaById.get(sum.series.personaId);
+                  const u = p ? unitById.get(p.unitId) : undefined;
+                  return (
+                    <div
+                      key={sum.series.id}
+                      className="panel"
+                      style={{
+                        padding: 14,
+                        backgroundColor: 'var(--bg-elevated)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <PersonaAvatar
+                            name={p?.name ?? '?'}
+                            avatarUrl={p?.avatarUrl ?? null}
+                            size="sm"
+                          />
+                          <div>
+                            <div style={{ fontWeight: 700 }}>{sum.series.title}</div>
+                            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                              {p?.name ?? '未知分身'}
+                              {u || p?.title?.trim()
+                                ? `（${u?.name ?? '未分類'}${p?.title?.trim() ? ` · ${p.title.trim()}` : ''}）`
+                                : ''}{' '}
+                              · {sum.completedCount}/{sum.totalCount} 單完成
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => {
+                            setSeriesListOpen(false);
+                            onOpenSeriesDetail(sum.series.id);
+                          }}
+                        >
+                          進入系列細節
+                        </button>
+                      </div>
+                      {sum.isTimedSeries && sum.finalDeadlineAt && (
+                        <div className="flag-tag timed-series" style={{ alignSelf: 'flex-start' }}>
+                          限時系列 · 最終截止 {formatTaiwanDateTime(sum.finalDeadlineAt)}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
 

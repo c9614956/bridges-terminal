@@ -68,6 +68,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
     {
       id: 'order-seed-2',
@@ -98,6 +99,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
     {
       id: 'order-seed-3',
@@ -128,6 +130,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: true,
     },
     {
       id: 'order-seed-4',
@@ -158,6 +161,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
     {
       id: 'order-seed-5',
@@ -188,6 +192,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
     {
       id: 'order-seed-6',
@@ -218,6 +223,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
     {
       id: 'order-seed-7',
@@ -248,6 +254,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
     {
       id: 'order-seed-8',
@@ -278,6 +285,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
     {
       id: 'order-seed-9',
@@ -308,8 +316,122 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       recurringRuleId: null,
       clonedFromOrderId: null,
       currentVersion: 1,
+      acceptedUnread: false,
     },
   ];
+
+  const futureDate10 = getTaiwanDateString(addDays(now, 10));
+  const sampleSeriesId = 'series-seed-1';
+
+  const seriesOrders: TerminalSnapshot['orders'] = [
+    {
+      id: 'order-seed-10',
+      orderCode: 'ORD-010',
+      personaId: personaShopeeId,
+      orderTypeId: typeWorkId,
+      title: '建立蝦皮賣場與收款帳戶',
+      description: '完成蝦皮實名認證、設定銀行收款帳號與基本運費物流模組（完成後將自動解鎖第 2 單）。',
+      difficulty: 4,
+      baseLikes: 50,
+      status: 'available',
+      isTimed: false,
+      autoAccept: false,
+      createdAt: addHours(now, -6).toISOString(),
+      releaseAt: null,
+      deadlineAt: null,
+      acceptedAt: null,
+      endedAt: null,
+      bonusMode: 'none',
+      bonusPerDay: 0,
+      bonusInitial: 0,
+      bonusDecayPerDay: 0,
+      awardedBaseLikes: 0,
+      awardedBonusLikes: 0,
+      seriesId: sampleSeriesId,
+      seriesPosition: 1,
+      releaseNextOnFailOrExpire: false,
+      recurringRuleId: null,
+      clonedFromOrderId: null,
+      currentVersion: 1,
+      acceptedUnread: false,
+    },
+    {
+      id: 'order-seed-11',
+      orderCode: 'ORD-011',
+      personaId: personaShopeeId,
+      orderTypeId: typeWorkId,
+      title: '拍攝首批 5 款主力商品照',
+      description: '統一商品白底與情境光線，補齊尺寸細節圖供上架使用。',
+      difficulty: 5,
+      baseLikes: 100,
+      status: 'scheduled',
+      isTimed: false,
+      autoAccept: false,
+      createdAt: addHours(now, -6).toISOString(),
+      releaseAt: null,
+      deadlineAt: null,
+      acceptedAt: null,
+      endedAt: null,
+      bonusMode: 'decay_from_release',
+      bonusPerDay: 0,
+      bonusInitial: 30,
+      bonusDecayPerDay: 5,
+      awardedBaseLikes: 0,
+      awardedBonusLikes: 0,
+      seriesId: sampleSeriesId,
+      seriesPosition: 2,
+      releaseNextOnFailOrExpire: false,
+      recurringRuleId: null,
+      clonedFromOrderId: null,
+      currentVersion: 1,
+      acceptedUnread: false,
+    },
+    {
+      id: 'order-seed-12',
+      orderCode: 'ORD-012',
+      personaId: personaShopeeId,
+      orderTypeId: typeWorkId,
+      title: '上架首批商品並開啟開幕折扣活動',
+      description: '最後一步設有關鍵上線截止日，系統會自動標記此整個系列為限時系列訂單。',
+      difficulty: 7,
+      baseLikes: 400,
+      status: 'scheduled',
+      isTimed: true,
+      autoAccept: true,
+      createdAt: addHours(now, -6).toISOString(),
+      releaseAt: null,
+      deadlineAt: buildTaiwanDeadlineIso(futureDate10),
+      acceptedAt: null,
+      endedAt: null,
+      bonusMode: 'early_per_day',
+      bonusPerDay: 25,
+      bonusInitial: 0,
+      bonusDecayPerDay: 0,
+      awardedBaseLikes: 0,
+      awardedBonusLikes: 0,
+      seriesId: sampleSeriesId,
+      seriesPosition: 3,
+      releaseNextOnFailOrExpire: false,
+      recurringRuleId: null,
+      clonedFromOrderId: null,
+      currentVersion: 1,
+      acceptedUnread: false,
+    },
+  ];
+
+  const sampleQrSvg = encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="360" viewBox="0 0 360 360">` +
+      `<rect width="360" height="360" fill="#0d1520"/>` +
+      `<rect x="18" y="18" width="324" height="324" rx="14" fill="#131f2e" stroke="#38bdf8" stroke-width="4"/>` +
+      `<rect x="44" y="44" width="84" height="84" fill="#e2e8f0"/><rect x="58" y="58" width="56" height="56" fill="#0d1520"/><rect x="72" y="72" width="28" height="28" fill="#38bdf8"/>` +
+      `<rect x="232" y="44" width="84" height="84" fill="#e2e8f0"/><rect x="246" y="58" width="56" height="56" fill="#0d1520"/><rect x="260" y="72" width="28" height="28" fill="#f59e0b"/>` +
+      `<rect x="44" y="232" width="84" height="84" fill="#e2e8f0"/><rect x="58" y="246" width="56" height="56" fill="#0d1520"/><rect x="72" y="260" width="28" height="28" fill="#34d399"/>` +
+      `<rect x="152" y="64" width="22" height="22" fill="#e2e8f0"/><rect x="186" y="94" width="22" height="22" fill="#e2e8f0"/>` +
+      `<rect x="150" y="148" width="60" height="60" rx="8" fill="#f59e0b"/><text x="180" y="184" font-family="monospace" font-size="18" font-weight="bold" fill="#0d1520" text-anchor="middle">QR</text>` +
+      `<rect x="236" y="160" width="24" height="52" fill="#38bdf8"/><rect x="172" y="240" width="64" height="24" fill="#e2e8f0"/><rect x="256" y="246" width="52" height="52" fill="#34d399"/>` +
+      `<text x="180" y="330" font-family="monospace" font-size="14" fill="#94a3b8" text-anchor="middle">BRIDGES // DOC ATTACHMENT</text>` +
+    `</svg>`,
+  );
 
   return {
     units: [
@@ -323,6 +445,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
         id: personaShopeeId,
         unitId: unitShopeeId,
         name: '蝦皮賣家分身',
+        title: '店長',
         description: '專責電商開店、商品上架與出貨營運任務',
         avatarUrl: null,
         createdAt: createdBase.toISOString(),
@@ -331,6 +454,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
         id: personaFamilyId,
         unitId: unitFamilyId,
         name: '家庭管家分身',
+        title: '家庭總管',
         description: '管理生活繳費、採買補給與家庭重要行程',
         avatarUrl: null,
         createdAt: createdBase.toISOString(),
@@ -339,6 +463,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
         id: personaArchId,
         unitId: unitCbgDevId,
         name: '系統架構師分身',
+        title: '首席架構師',
         description: '負責系統架構研究、開發實作與除錯任務',
         avatarUrl: null,
         createdAt: createdBase.toISOString(),
@@ -347,6 +472,7 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
         id: personaPlannerId,
         unitId: unitCbgMktId,
         name: '內容企劃分身',
+        title: '品牌企劃',
         description: '統籌品牌企劃、文案撰寫與跨部門活動溝通',
         avatarUrl: null,
         createdAt: createdBase.toISOString(),
@@ -357,7 +483,26 @@ export function createSeedSnapshot(now: Date = new Date()): TerminalSnapshot {
       { id: typeLifeId, name: '生活類訂單', color: '#f0a531', createdAt: createdBase.toISOString() },
       { id: typeLearnId, name: '學習類訂單', color: '#34d399', createdAt: createdBase.toISOString() },
     ],
-    orders,
+    series: [
+      {
+        id: sampleSeriesId,
+        personaId: personaShopeeId,
+        title: '蝦皮賣場開張籌備系列',
+        description: '從賣場認證、實拍商品照到開幕上架的連續 3 步配送流程。',
+        createdAt: addHours(now, -6).toISOString(),
+      },
+    ],
+    orders: [...seriesOrders, ...orders],
+    attachments: [
+      {
+        id: 'att-seed-1',
+        orderId: 'order-seed-2',
+        filePath: 'seed/qr-demo.svg',
+        publicUrl: `data:image/svg+xml;utf8,${sampleQrSvg}`,
+        fileName: 'rls-reference-qr.svg',
+        createdAt: addHours(now, -10).toISOString(),
+      },
+    ],
     ledger: [
       {
         id: 'ledger-seed-1',

@@ -104,3 +104,71 @@ export async function compressAvatarImage(
     URL.revokeObjectURL(objectUrl);
   }
 }
+
+export function computeScaledDimensions(
+  width: number,
+  height: number,
+  maxDimension: number,
+): { width: number; height: number } {
+  if (width <= 0 || height <= 0) {
+    throw new Error('圖片尺寸異常，無法處理');
+  }
+  const longest = Math.max(width, height);
+  if (longest <= maxDimension) {
+    return { width, height };
+  }
+  const scale = maxDimension / longest;
+  return {
+    width: Math.max(1, Math.round(width * scale)),
+    height: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+/**
+ * Validates and proportionally scales down an order attachment photo
+ * (without square cropping so QR codes, documents, and info stay complete).
+ */
+export async function compressAttachmentImage(
+  file: File,
+  maxDimension = 1400,
+): Promise<CompressedAvatarResult> {
+  validateImageFile(file);
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await loadImageElement(objectUrl);
+    const { width, height } = computeScaledDimensions(
+      img.naturalWidth,
+      img.naturalHeight,
+      maxDimension,
+    );
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('瀏覽器不支援圖片壓縮畫布');
+    }
+
+    ctx.drawImage(img, 0, 0, width, height);
+
+    let mimeType = 'image/webp';
+    let ext = 'webp';
+    let blob = await canvasToBlob(canvas, mimeType, 0.86);
+    if (!blob || blob.type !== 'image/webp') {
+      mimeType = 'image/jpeg';
+      ext = 'jpg';
+      blob = await canvasToBlob(canvas, mimeType, 0.88);
+    }
+
+    if (!blob) {
+      throw new Error('圖片壓縮失敗，請換一張照片重試');
+    }
+
+    const dataUrl = await blobToDataUrl(blob);
+    return { blob, dataUrl, mimeType, ext };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}

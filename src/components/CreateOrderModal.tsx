@@ -1,9 +1,22 @@
-import { useState, type FormEvent } from 'react';
-import { CalendarClock, CopyPlus, Edit3, Sparkles, Tag, X } from 'lucide-react';
+import { useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  CalendarClock,
+  CopyPlus,
+  Edit3,
+  Layers,
+  Sparkles,
+  Tag,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
+  AttachmentInput,
   BonusMode,
   CreateOrderInput,
+  CreateSeriesStepInput,
   Order,
+  OrderAttachment,
+  OrderSeries,
   OrderType,
   Persona,
   Unit,
@@ -18,6 +31,7 @@ import {
   extractTaiwanTimeInput,
   getTaiwanDateString,
 } from '../lib/taiwanTime';
+import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
 
@@ -27,10 +41,19 @@ interface CreateOrderModalProps {
   orderTypes: OrderType[];
   initialDraft: CreateOrderInput | null;
   editingOrder?: Order | null;
+  existingAttachments?: OrderAttachment[];
+  targetSeries?: OrderSeries | null;
   clonedSourceCode?: string | null;
+  backdropClassName?: string;
   onClose: () => void;
   onSubmit: (input: CreateOrderInput) => Promise<void>;
   onUpdate?: (orderId: string, input: UpdateOrderInput) => Promise<void>;
+  onAppendSeriesStep?: (
+    seriesId: string,
+    step: CreateSeriesStepInput,
+  ) => Promise<void>;
+  onUploadAttachment: (file: File) => Promise<AttachmentInput>;
+  onDeleteAttachmentFile: (filePath: string) => Promise<void>;
   onNavigateToPersonas: () => void;
   onBootstrapStarter?: () => Promise<void>;
   onCreateOrderType: (input: { name: string; color: string }) => Promise<OrderType>;
@@ -47,10 +70,16 @@ export function CreateOrderModal({
   orderTypes,
   initialDraft,
   editingOrder,
+  existingAttachments,
+  targetSeries,
   clonedSourceCode,
+  backdropClassName = 'modal-backdrop-elevated',
   onClose,
   onSubmit,
   onUpdate,
+  onAppendSeriesStep,
+  onUploadAttachment,
+  onDeleteAttachmentFile,
   onNavigateToPersonas,
   onBootstrapStarter,
   onCreateOrderType,
@@ -59,9 +88,15 @@ export function CreateOrderModal({
 }: CreateOrderModalProps) {
   const unitMap = new Map(units.map((u) => [u.id, u.name]));
   const isEditing = Boolean(editingOrder);
+  const isAppendingToSeries = Boolean(targetSeries && !isEditing);
+  const isSeriesOrder = Boolean(editingOrder?.seriesId || targetSeries);
 
   const [personaId, setPersonaId] = useState(
-    editingOrder?.personaId ?? initialDraft?.personaId ?? personas[0]?.id ?? '',
+    targetSeries?.personaId ??
+      editingOrder?.personaId ??
+      initialDraft?.personaId ??
+      personas[0]?.id ??
+      '',
   );
   const [orderTypeId, setOrderTypeId] = useState(
     editingOrder?.orderTypeId ??
@@ -120,6 +155,23 @@ export function CreateOrderModal({
   const [bonusDecayInput, setBonusDecayInput] = useState(
     String(editingOrder?.bonusDecayPerDay ?? initialDraft?.bonusDecayPerDay ?? 5),
   );
+  const [releaseNextOnFailOrExpire, setReleaseNextOnFailOrExpire] = useState(
+    editingOrder?.releaseNextOnFailOrExpire ??
+      initialDraft?.releaseNextOnFailOrExpire ??
+      false,
+  );
+  const [attachments, setAttachments] = useState<AttachmentInput[]>(() => {
+    if (editingOrder && existingAttachments) {
+      return existingAttachments.map((a) => ({
+        id: a.id,
+        filePath: a.filePath,
+        publicUrl: a.publicUrl,
+        fileName: a.fileName,
+      }));
+    }
+    return initialDraft?.attachments ?? [];
+  });
+  const [uploadingAttachment, setUploadingAttachment] = useState(false);
   const [renderNowIso] = useState(() => new Date().toISOString());
 
   const [submitting, setSubmitting] = useState(false);
@@ -127,7 +179,8 @@ export function CreateOrderModal({
   const [showTypeDrawer, setShowTypeDrawer] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const effectivePersonaId = personaId || personas[0]?.id || '';
+  const effectivePersonaId =
+    targetSeries?.personaId ?? (personaId || personas[0]?.id || '');
   const effectiveOrderTypeId = orderTypeId || orderTypes[0]?.id || '';
   const selectedPersona = personas.find((p) => p.id === effectivePersonaId) ?? null;
 
@@ -155,6 +208,43 @@ export function CreateOrderModal({
     }
   }
 
+  async function handleAttachmentFileChange(e: ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    if (attachments.length + files.length > 6) {
+      setError('單筆訂單最多可附加 6 張照片');
+      return;
+    }
+
+    setError(null);
+    setUploadingAttachment(true);
+    try {
+      const added: AttachmentInput[] = [];
+      for (const file of files) {
+        const uploaded = await onUploadAttachment(file);
+        added.push(uploaded);
+      }
+      setAttachments((prev) => [...prev, ...added]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '上傳訂單附件照片失敗');
+    } finally {
+      setUploadingAttachment(false);
+    }
+  }
+
+  function handleRemoveAttachment(item: AttachmentInput) {
+    if (!item.id) {
+      onDeleteAttachmentFile(item.filePath).catch(() => {});
+    }
+    setAttachments((prev) =>
+      prev.filter((a) =>
+        item.id ? a.id !== item.id : a.filePath !== item.filePath,
+      ),
+    );
+  }
+
   async function handleFormSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
@@ -171,6 +261,10 @@ export function CreateOrderModal({
       setError('請輸入訂單標題');
       return;
     }
+    if (uploadingAttachment) {
+      setError('仍有附件照片正在上傳中，請稍候再提交');
+      return;
+    }
 
     let resolvedReleaseDate: string | undefined;
     if (useScheduledRelease) {
@@ -184,7 +278,6 @@ export function CreateOrderModal({
       editingOrder.status !== 'scheduled' &&
       editingOrder.releaseAt
     ) {
-      // Preserve historical release anchor on already-released orders for decay calculation
       resolvedReleaseDate = extractTaiwanDateInput(editingOrder.releaseAt);
     }
 
@@ -247,12 +340,32 @@ export function CreateOrderModal({
       bonusPerDay: bonusMode === 'early_per_day' ? parsedPerDay : 0,
       bonusInitial: bonusMode === 'decay_from_release' ? parsedInitial : 0,
       bonusDecayPerDay: bonusMode === 'decay_from_release' ? parsedDecay : 0,
+      releaseNextOnFailOrExpire: isSeriesOrder ? releaseNextOnFailOrExpire : false,
+      attachments,
       clonedFromOrderId: initialDraft?.clonedFromOrderId ?? null,
     };
 
     setSubmitting(true);
     try {
-      if (editingOrder && onUpdate) {
+      if (targetSeries && onAppendSeriesStep && !editingOrder) {
+        await onAppendSeriesStep(targetSeries.id, {
+          orderTypeId: payload.orderTypeId,
+          title: payload.title,
+          description: payload.description,
+          difficulty: payload.difficulty,
+          isTimed: payload.isTimed,
+          autoAccept: payload.autoAccept,
+          releaseDate: payload.releaseDate,
+          deadlineDate: payload.deadlineDate,
+          deadlineTime: payload.deadlineTime,
+          bonusMode: payload.bonusMode,
+          bonusPerDay: payload.bonusPerDay,
+          bonusInitial: payload.bonusInitial,
+          bonusDecayPerDay: payload.bonusDecayPerDay,
+          releaseNextOnFailOrExpire,
+          attachments,
+        });
+      } else if (editingOrder && onUpdate) {
         await onUpdate(editingOrder.id, payload);
       } else {
         await onSubmit(payload);
@@ -264,7 +377,9 @@ export function CreateOrderModal({
           ? err.message
           : isEditing
             ? '更新訂單失敗'
-            : '開立訂單失敗',
+            : isAppendingToSeries
+              ? '追加系列步驟失敗'
+              : '開立訂單失敗',
       );
     } finally {
       setSubmitting(false);
@@ -299,7 +414,8 @@ export function CreateOrderModal({
 
   return (
     <div
-      className="modal-backdrop"
+      id="create-order-modal"
+      className={`modal-backdrop ${backdropClassName}`.trim()}
       role="dialog"
       aria-modal="true"
       aria-labelledby="create-order-modal-title"
@@ -308,14 +424,20 @@ export function CreateOrderModal({
         <div className="modal-header">
           <div>
             <div className="page-eyebrow">
-              {isEditing ? 'EDIT DELIVERY ORDER' : 'NEW DELIVERY ORDER'}
+              {isEditing
+                ? 'EDIT DELIVERY ORDER'
+                : isAppendingToSeries
+                  ? 'APPEND TO ORDER SERIES'
+                  : 'NEW DELIVERY ORDER'}
             </div>
             <h2 id="create-order-modal-title" className="modal-title">
               {isEditing
                 ? `編輯配送訂單 ${editingOrder?.orderCode ?? ''}`
-                : initialDraft?.clonedFromOrderId
-                  ? '複製並重發新訂單'
-                  : '開立配送訂單'}
+                : isAppendingToSeries
+                  ? `追加系列步驟 — ${targetSeries?.title ?? ''}`
+                  : initialDraft?.clonedFromOrderId
+                    ? '複製並重發新訂單'
+                    : '開立配送訂單'}
             </h2>
           </div>
           <button
@@ -329,6 +451,15 @@ export function CreateOrderModal({
           </button>
         </div>
 
+        {isAppendingToSeries && targetSeries && (
+          <div className="banner cyan" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'center' }}>
+            <Layers size={16} style={{ flexShrink: 0 }} />
+            <span>
+              新增的步驟將接在系列「<strong>{targetSeries.title}</strong>」最後方；若前一單尚未結案，本單將先保持在待解鎖狀態。
+            </span>
+          </div>
+        )}
+
         {isEditing && editingOrder && (
           <div className="banner amber" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'center' }}>
             <Edit3 size={16} style={{ flexShrink: 0 }} />
@@ -338,7 +469,7 @@ export function CreateOrderModal({
           </div>
         )}
 
-        {!isEditing && initialDraft?.clonedFromOrderId && (
+        {!isEditing && !isAppendingToSeries && initialDraft?.clonedFromOrderId && (
           <div className="banner amber" style={{ marginBottom: 14, display: 'flex', gap: 8, alignItems: 'center' }}>
             <CopyPlus size={16} style={{ flexShrink: 0 }} />
             <span>
@@ -418,12 +549,14 @@ export function CreateOrderModal({
                     id="order-persona-select"
                     className="select-control"
                     style={{ width: '100%' }}
+                    disabled={isAppendingToSeries}
                     value={effectivePersonaId}
                     onChange={(e) => setPersonaId(e.target.value)}
                   >
                     {personas.map((persona) => (
                       <option key={persona.id} value={persona.id}>
-                        {persona.name}（{unitMap.get(persona.unitId) ?? '未分類'}）
+                        {persona.name}（{unitMap.get(persona.unitId) ?? '未分類'}
+                        {persona.title?.trim() ? ` · ${persona.title.trim()}` : ''}）
                       </option>
                     ))}
                   </select>
@@ -782,6 +915,92 @@ export function CreateOrderModal({
               )}
             </div>
 
+            {/* Order Photo Attachments */}
+            <div>
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  marginBottom: 8,
+                }}
+              >
+                <span className="field-label" style={{ marginBottom: 0 }}>
+                  附件照片（選填，支援繳費 QR Code／活動資訊，最多 6 張）
+                </span>
+                <label
+                  htmlFor="order-attachment-input"
+                  id="btn-upload-order-attachment"
+                  className="btn btn-ghost btn-sm"
+                  style={{ cursor: uploadingAttachment ? 'wait' : 'pointer' }}
+                >
+                  <Upload size={13} />
+                  {uploadingAttachment ? '壓縮上傳中...' : '上傳附件照片'}
+                </label>
+                <input
+                  id="order-attachment-input"
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  style={{ display: 'none' }}
+                  disabled={uploadingAttachment}
+                  onChange={handleAttachmentFileChange}
+                />
+              </div>
+              {attachments.length > 0 && (
+                <div className="attachment-editor-grid">
+                  {attachments.map((att) => (
+                    <div
+                      key={att.id ?? att.filePath}
+                      className="attachment-editor-item"
+                    >
+                      <HoverImageTrigger
+                        src={att.publicUrl}
+                        alt={att.fileName}
+                        caption={att.fileName}
+                        previewMaxSize={380}
+                        enableLightboxOnClick
+                        className="attachment-thumb-btn"
+                      >
+                        <img
+                          src={att.publicUrl}
+                          alt={att.fileName}
+                          className="attachment-thumb-img"
+                        />
+                      </HoverImageTrigger>
+                      <button
+                        type="button"
+                        className="attachment-remove-btn"
+                        aria-label={`移除附件 ${att.fileName}`}
+                        onClick={() => handleRemoveAttachment(att)}
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {isSeriesOrder && (
+              <div
+                className="panel"
+                style={{ padding: 12, backgroundColor: 'var(--bg-elevated)' }}
+              >
+                <label className="inline-check">
+                  <input
+                    id="order-release-next-checkbox"
+                    type="checkbox"
+                    checked={releaseNextOnFailOrExpire}
+                    onChange={(e) =>
+                      setReleaseNextOnFailOrExpire(e.target.checked)
+                    }
+                  />
+                  <span>若此單失敗或過期，仍自動釋出系列下一單</span>
+                </label>
+              </div>
+            )}
+
             {error && <div className="banner error">{error}</div>}
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
@@ -792,15 +1011,19 @@ export function CreateOrderModal({
                 type="submit"
                 id="submit-create-order-btn"
                 className="btn btn-primary"
-                disabled={submitting}
+                disabled={submitting || uploadingAttachment}
               >
                 {submitting
                   ? isEditing
                     ? '儲存修改中...'
-                    : '開單處理中...'
+                    : isAppendingToSeries
+                      ? '追加處理中...'
+                      : '開單處理中...'
                   : isEditing
                     ? '儲存訂單修改'
-                    : '確認發出訂單'}
+                    : isAppendingToSeries
+                      ? '追加至系列'
+                      : '確認發出訂單'}
               </button>
             </div>
           </form>
