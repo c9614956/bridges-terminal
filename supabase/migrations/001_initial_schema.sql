@@ -267,6 +267,15 @@ CREATE POLICY "order_comments_owner_all" ON public.order_comments FOR ALL TO aut
 CREATE POLICY "notifications_owner_all" ON public.notifications FOR ALL TO authenticated
   USING (auth.uid() = owner_id) WITH CHECK (auth.uid() = owner_id);
 
+-- Table & Sequence Privileges for Authenticated Users (required on newer Supabase defaults)
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO authenticated;
+
 -- M2 Storage Buckets (進入 M2 實作照片上傳時再執行以下兩段，或先預建 Private/Authenticated Buckets)
 -- INSERT INTO storage.buckets (id, name, public) VALUES ('avatars', 'avatars', false) ON CONFLICT (id) DO NOTHING;
 -- INSERT INTO storage.buckets (id, name, public) VALUES ('order-attachments', 'order-attachments', false) ON CONFLICT (id) DO NOTHING;
