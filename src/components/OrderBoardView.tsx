@@ -2,9 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
-  CalendarClock,
   CheckCircle2,
-  Clock,
   CopyPlus,
   Edit3,
   Eye,
@@ -13,7 +11,6 @@ import {
   Play,
   Plus,
   RotateCcw,
-  Sparkles,
   Tag,
   ThumbsUp,
   X,
@@ -32,7 +29,12 @@ import type {
   SortField,
   Unit,
 } from '../types/domain';
-import { ALL_STATUS_META, BOARD_STATUS_ORDER, STATUS_META } from '../lib/constants';
+import {
+  ALL_STATUS_META,
+  BOARD_STATUS_ORDER,
+  getDifficultyColor,
+  STATUS_META,
+} from '../lib/constants';
 import {
   computeSeriesSummary,
   evaluateBonusLikes,
@@ -40,8 +42,6 @@ import {
 } from '../lib/orderEngine';
 import {
   formatCountdownHint,
-  formatReleaseCountdown,
-  formatTaiwanDate,
   formatTaiwanDateTime,
 } from '../lib/taiwanTime';
 import { HoverImageTrigger } from './ImageZoomPreview';
@@ -451,6 +451,23 @@ export function OrderBoardView({
                 ? evaluateBonusLikes(order)
                 : null;
 
+            const displayBaseLikes =
+              order.status === 'completed'
+                ? order.awardedBaseLikes || order.baseLikes
+                : order.baseLikes;
+
+            const displayBonusLikes =
+              order.status === 'completed'
+                ? order.awardedBonusLikes
+                : !isFinalized && bonusPreview
+                  ? bonusPreview.bonusLikes
+                  : 0;
+
+            const hasSpecialFlags =
+              (order.isTimed && order.autoAccept) ||
+              order.releaseNextOnFailOrExpire ||
+              Boolean(order.clonedFromOrderId);
+
             const isEditable =
               order.status === 'scheduled' ||
               order.status === 'available' ||
@@ -500,24 +517,25 @@ export function OrderBoardView({
                       </span>
                     )}
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'flex-end' }}>
-                    {order.status === 'completed' && order.awardedBonusLikes > 0 && (
-                      <span className="bonus-pill awarded" title="基本讚 + 額外獎勵讚">
-                        <Sparkles size={11} />
-                        基本 {order.awardedBaseLikes.toLocaleString()} + 額外{' '}
-                        {order.awardedBonusLikes.toLocaleString()}
-                      </span>
-                    )}
-                    {bonusPreview && bonusPreview.bonusLikes > 0 && (
-                      <span className="bonus-pill" title={bonusPreview.summary}>
-                        <Sparkles size={11} />
-                        目前完成 +{bonusPreview.bonusLikes.toLocaleString()}
-                      </span>
-                    )}
-                    <span className="difficulty-badge">
-                      Lv.{order.difficulty} · <ThumbsUp size={12} />{' '}
-                      {order.baseLikes.toLocaleString()}
+                  <div
+                    className="likes-split-badge"
+                    title={
+                      displayBonusLikes > 0
+                        ? `基礎 ${displayBaseLikes.toLocaleString()} + 獎勵 ${displayBonusLikes.toLocaleString()} 讚`
+                        : `基礎 ${displayBaseLikes.toLocaleString()} 讚`
+                    }
+                  >
+                    <span
+                      className={`likes-base-part${displayBonusLikes > 0 ? ' has-bonus' : ''}`}
+                    >
+                      <ThumbsUp size={13} />
+                      <span>{displayBaseLikes.toLocaleString()}</span>
                     </span>
+                    {displayBonusLikes > 0 && (
+                      <span className="likes-bonus-part">
+                        +{displayBonusLikes.toLocaleString()}
+                      </span>
+                    )}
                   </div>
                 </div>
 
@@ -549,12 +567,12 @@ export function OrderBoardView({
                   </div>
                 )}
 
-                <div>
+                <div className="order-header-block">
                   <h2 className="order-title">{order.title}</h2>
                   {order.description && (
-                    <p className="order-desc" style={{ marginTop: 6 }}>
-                      {order.description}
-                    </p>
+                    <div className="order-desc-box">
+                      <p className="order-desc">{order.description}</p>
+                    </div>
                   )}
                 </div>
 
@@ -583,175 +601,165 @@ export function OrderBoardView({
                   </div>
                 )}
 
-                <div className="order-flags">
-                  {order.status === 'scheduled' && order.releaseAt && (
-                    <span className="flag-tag scheduled">
-                      <CalendarClock size={11} />
-                      預定 {formatTaiwanDate(order.releaseAt)} 釋出（
-                      {formatReleaseCountdown(order.releaseAt)}）
-                    </span>
-                  )}
-                  {order.status === 'scheduled' && order.seriesId && !order.releaseAt && (
-                    <span className="flag-tag scheduled">
-                      <CalendarClock size={11} />
-                      待前置任務完成解鎖（系列第 {order.seriesPosition} 單）
-                    </span>
-                  )}
-                  {order.isTimed ? (
-                    <span className={`flag-tag ${countdown?.isUrgent ? 'urgent' : ''}`}>
-                      <Clock size={11} />
-                      {countdown ? countdown.label : '限時任務'}
-                    </span>
-                  ) : (
-                    <span className="flag-tag">無限時</span>
-                  )}
-                  {order.isTimed && order.autoAccept && (
-                    <span className="flag-tag auto">
-                      <Zap size={11} />
-                      自動強制接
-                    </span>
-                  )}
-                  {order.bonusMode !== 'none' && (
-                    <span className="flag-tag bonus">
-                      <Sparkles size={11} />
-                      {order.bonusMode === 'early_per_day'
-                        ? `提早每天 +${order.bonusPerDay}`
-                        : `首日 +${order.bonusInitial} / 日減 ${order.bonusDecayPerDay}`}
-                    </span>
-                  )}
-                  {order.releaseNextOnFailOrExpire && (
-                    <span className="flag-tag">失敗／過期續放下一單</span>
-                  )}
-                  {order.clonedFromOrderId && (
-                    <span className="flag-tag">重發新單</span>
-                  )}
-                </div>
-
-                <div className="persona-line">
-                  <PersonaAvatar
-                    name={persona?.name ?? '?'}
-                    avatarUrl={persona?.avatarUrl ?? null}
-                    size="sm"
-                  />
-                  <div className="persona-meta">
-                    <span className="persona-name">
-                      {persona?.name ?? '未知分身'}
-                    </span>
-                    <span className="persona-unit">
-                      所屬單位：{unit?.name ?? '未分類'}
-                      {persona?.title?.trim() ? ` · ${persona.title.trim()}` : ''}
-                    </span>
+                {hasSpecialFlags && (
+                  <div className="order-flags">
+                    {order.isTimed && order.autoAccept && (
+                      <span className="flag-tag auto">
+                        <Zap size={11} />
+                        自動強制接
+                      </span>
+                    )}
+                    {order.releaseNextOnFailOrExpire && (
+                      <span className="flag-tag">失敗／過期續放下一單</span>
+                    )}
+                    {order.clonedFromOrderId && (
+                      <span className="flag-tag">重發新單</span>
+                    )}
                   </div>
-                </div>
+                )}
 
-                <div className="order-times">
-                  <div>
-                    <span className="time-cell-label">發出時間</span>
-                    <span className="time-cell-value">
-                      {formatTaiwanDateTime(order.createdAt)}
-                    </span>
+                <div className="order-card-lower">
+                  <div className="persona-line">
+                    <PersonaAvatar
+                      name={persona?.name ?? '?'}
+                      avatarUrl={persona?.avatarUrl ?? null}
+                      size="card"
+                    />
+                    <div className="persona-meta persona-meta-stacked">
+                      <span className="persona-name">
+                        {persona?.name ?? '未知分身'}
+                      </span>
+                      <span className="persona-unit">
+                        {unit?.name ?? '未分類'}
+                        {persona?.title?.trim() ? ` · ${persona.title.trim()}` : ''}
+                      </span>
+                    </div>
                   </div>
-                  <div>
-                    <span className="time-cell-label">{secondTimeLabel}</span>
-                    <span className="time-cell-value">{secondTimeValue}</span>
+
+                  <div className="order-times">
+                    <div>
+                      <span className="time-cell-label">發出時間</span>
+                      <span className="time-cell-value">
+                        {formatTaiwanDateTime(order.createdAt)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="time-cell-label">{secondTimeLabel}</span>
+                      <span
+                        className={`time-cell-value${countdown?.isUrgent ? ' urgent' : ''}`}
+                      >
+                        {secondTimeValue}
+                      </span>
+                    </div>
                   </div>
-                </div>
 
-                <div
-                  className="order-actions"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  {order.status === 'scheduled' && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={isBusy}
-                      onClick={() => onReleaseNow(order.id)}
+                  <div className="order-card-footer">
+                    <div
+                      className="order-actions"
+                      onClick={(e) => e.stopPropagation()}
                     >
-                      <Play size={13} />
-                      立即釋出
-                    </button>
-                  )}
+                      {order.status === 'scheduled' && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={isBusy}
+                          onClick={() => onReleaseNow(order.id)}
+                        >
+                          <Play size={13} />
+                          立即釋出
+                        </button>
+                      )}
 
-                  {order.status === 'available' && (
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      disabled={isBusy}
-                      onClick={() => onAccept(order.id)}
+                      {order.status === 'available' && (
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={isBusy}
+                          onClick={() => onAccept(order.id)}
+                        >
+                          承接訂單
+                        </button>
+                      )}
+
+                      {order.status === 'accepted' && (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-success btn-sm"
+                            disabled={isBusy}
+                            onClick={() => onComplete(order.id)}
+                          >
+                            <CheckCircle2 size={14} />
+                            交付結案
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={isBusy}
+                            onClick={() => onReturn(order.id)}
+                          >
+                            <RotateCcw size={14} />
+                            退回待承接
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-danger btn-sm"
+                            disabled={isBusy}
+                            onClick={() => onFail(order.id)}
+                          >
+                            <XCircle size={14} />
+                            宣告失敗
+                          </button>
+                        </>
+                      )}
+
+                      {order.status === 'completed' && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          data-action="reopen-order"
+                          disabled={isBusy}
+                          onClick={() => onReopen(order.id)}
+                        >
+                          <RotateCcw size={14} />
+                          退回已承接
+                        </button>
+                      )}
+
+                      {isEditable && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={isBusy}
+                          onClick={() => onEditOrder(order)}
+                        >
+                          <Edit3 size={13} />
+                          編輯
+                        </button>
+                      )}
+
+                      {(order.status === 'failed' || order.status === 'expired') && (
+                        <button
+                          type="button"
+                          className="btn btn-amber btn-sm"
+                          disabled={isBusy}
+                          onClick={() => onCloneOrder(order)}
+                        >
+                          <CopyPlus size={14} />
+                          複製重發
+                        </button>
+                      )}
+                    </div>
+
+                    <div
+                      className="order-level-display"
+                      data-level={order.difficulty}
+                      style={{ color: getDifficultyColor(order.difficulty) }}
+                      aria-label={`難度等級 LV.${order.difficulty}`}
                     >
-                      承接訂單
-                    </button>
-                  )}
-
-                  {order.status === 'accepted' && (
-                    <>
-                      <button
-                        type="button"
-                        className="btn btn-success btn-sm"
-                        disabled={isBusy}
-                        onClick={() => onComplete(order.id)}
-                      >
-                        <CheckCircle2 size={14} />
-                        交付結案
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        disabled={isBusy}
-                        onClick={() => onReturn(order.id)}
-                      >
-                        <RotateCcw size={14} />
-                        退回待承接
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-danger btn-sm"
-                        disabled={isBusy}
-                        onClick={() => onFail(order.id)}
-                      >
-                        <XCircle size={14} />
-                        宣告失敗
-                      </button>
-                    </>
-                  )}
-
-                  {order.status === 'completed' && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      data-action="reopen-order"
-                      disabled={isBusy}
-                      onClick={() => onReopen(order.id)}
-                    >
-                      <RotateCcw size={14} />
-                      退回已承接
-                    </button>
-                  )}
-
-                  {isEditable && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      disabled={isBusy}
-                      onClick={() => onEditOrder(order)}
-                    >
-                      <Edit3 size={13} />
-                      編輯
-                    </button>
-                  )}
-
-                  {(order.status === 'failed' || order.status === 'expired') && (
-                    <button
-                      type="button"
-                      className="btn btn-amber btn-sm"
-                      disabled={isBusy}
-                      onClick={() => onCloneOrder(order)}
-                    >
-                      <CopyPlus size={14} />
-                      複製重發
-                    </button>
-                  )}
+                      LV.{order.difficulty}
+                    </div>
+                  </div>
                 </div>
               </article>
             );

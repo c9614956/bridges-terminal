@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { HoverImageTrigger } from './ImageZoomPreview';
 
-export type AvatarSize = 'sm' | 'md' | 'lg' | 'xl';
+export type AvatarSize = 'sm' | 'md' | 'card' | 'lg' | 'xl';
 
 interface PersonaAvatarProps {
   name: string;

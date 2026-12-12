@@ -32,6 +32,23 @@ export const DIFFICULTY_LEVELS: DifficultyLevelOption[] = [
   { level: 10, label: 'Lv.10', likes: 1500 },
 ];
 
+export const DIFFICULTY_LEVEL_COLORS: Record<number, string> = {
+  1: '#7dd3fc', // 淺藍
+  2: '#2dd4bf', // 藍綠
+  3: '#4ade80', // 鮮綠
+  4: '#a3e635', // 黃綠
+  5: '#eab308', // 金黃
+  6: '#f59e0b', // 橘黃
+  7: '#f97316', // 亮橘
+  8: '#ef4444', // 烈紅
+  9: '#e11d74', // 紅紫
+  10: '#a855f7', // 紫色
+};
+
+export function getDifficultyColor(level: number): string {
+  return DIFFICULTY_LEVEL_COLORS[level] ?? '#eaf1f8';
+}
+
 export const ORDER_TYPE_COLOR_PRESETS: string[] = [
   '#38d9f5', // Bridges Cyan
   '#f0a531', // Delivery Amber
