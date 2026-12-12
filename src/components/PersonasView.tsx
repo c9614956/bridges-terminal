@@ -1,5 +1,14 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { Check, Edit2, Plus, ThumbsUp, Trash2, X } from 'lucide-react';
+import { useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  Camera,
+  Check,
+  Edit2,
+  Plus,
+  ThumbsUp,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import type {
   ActiveBoardStatus,
   LikesLedgerEntry,
@@ -11,6 +20,7 @@ import type {
 import { BOARD_STATUS_ORDER, STATUS_META } from '../lib/constants';
 import { computePersonaStats } from '../lib/orderEngine';
 import { formatTaiwanDateTime } from '../lib/taiwanTime';
+import { PersonaAvatar } from './PersonaAvatar';
 
 interface PersonasViewProps {
   units: Unit[];
@@ -25,12 +35,20 @@ interface PersonasViewProps {
     unitId: string;
     name: string;
     description: string;
+    avatarUrl?: string | null;
   }) => Promise<Persona>;
   onUpdatePersona: (
     id: string,
-    input: { unitId: string; name: string; description: string },
+    input: {
+      unitId: string;
+      name: string;
+      description: string;
+      avatarUrl?: string | null;
+    },
   ) => Promise<void>;
   onDeletePersona: (id: string) => Promise<void>;
+  onUploadAvatar: (file: File) => Promise<string>;
+  onQuickUpdateAvatar: (personaId: string, file: File | null) => Promise<void>;
   onOpenOrderForPersona: (personaId: string) => void;
 }
 
@@ -46,6 +64,8 @@ export function PersonasView({
   onCreatePersona,
   onUpdatePersona,
   onDeletePersona,
+  onUploadAvatar,
+  onQuickUpdateAvatar,
   onOpenOrderForPersona,
 }: PersonasViewProps) {
   const [newUnitName, setNewUnitName] = useState('');
@@ -63,9 +83,15 @@ export function PersonasView({
   const [personaName, setPersonaName] = useState('');
   const [personaUnitId, setPersonaUnitId] = useState(units[0]?.id ?? '');
   const [personaDesc, setPersonaDesc] = useState('');
+  const [personaAvatarUrl, setPersonaAvatarUrl] = useState<string | null>(null);
 
+  const [uploadingFormAvatar, setUploadingFormAvatar] = useState(false);
+  const [uploadingDetailAvatar, setUploadingDetailAvatar] = useState(false);
   const [feedbackError, setFeedbackError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const formFileInputRef = useRef<HTMLInputElement | null>(null);
+  const detailFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const unitById = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const typeById = useMemo(
@@ -141,6 +167,7 @@ export function PersonasView({
     setPersonaName(persona.name);
     setPersonaUnitId(persona.unitId);
     setPersonaDesc(persona.description);
+    setPersonaAvatarUrl(persona.avatarUrl);
     setFeedbackError(null);
   }
 
@@ -149,6 +176,51 @@ export function PersonasView({
     setPersonaName('');
     setPersonaUnitId(units[0]?.id ?? '');
     setPersonaDesc('');
+    setPersonaAvatarUrl(null);
+  }
+
+  async function handleFormAvatarChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setFeedbackError(null);
+    setUploadingFormAvatar(true);
+    try {
+      const url = await onUploadAvatar(file);
+      setPersonaAvatarUrl(url);
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : '分身照片上傳失敗');
+    } finally {
+      setUploadingFormAvatar(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleDetailAvatarChange(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file || !selectedPersona) return;
+    setFeedbackError(null);
+    setUploadingDetailAvatar(true);
+    try {
+      await onQuickUpdateAvatar(selectedPersona.id, file);
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : '更新分身頭像失敗');
+    } finally {
+      setUploadingDetailAvatar(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleQuickRemoveDetailAvatar() {
+    if (!selectedPersona) return;
+    setFeedbackError(null);
+    setUploadingDetailAvatar(true);
+    try {
+      await onQuickUpdateAvatar(selectedPersona.id, null);
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : '移除分身頭像失敗');
+    } finally {
+      setUploadingDetailAvatar(false);
+    }
   }
 
   async function handleSubmitPersona(e: FormEvent) {
@@ -166,6 +238,7 @@ export function PersonasView({
           unitId: chosenUnitId,
           name: personaName,
           description: personaDesc,
+          avatarUrl: personaAvatarUrl,
         });
         resetPersonaForm();
       } else {
@@ -173,6 +246,7 @@ export function PersonasView({
           unitId: chosenUnitId,
           name: personaName,
           description: personaDesc,
+          avatarUrl: personaAvatarUrl,
         });
         setSelectedPersonaId(created.id);
         resetPersonaForm();
@@ -208,7 +282,7 @@ export function PersonasView({
             分身與所屬單位總覽
           </h1>
           <p className="page-subtitle">
-            管理委託人分身與團隊單位，追蹤各分身發出的訂單狀態與累計送出讚數。
+            管理委託人分身、上傳角色頭像與團隊單位，追蹤各分身發出的訂單狀態與累計送出讚數。
           </p>
         </div>
       </div>
@@ -309,6 +383,53 @@ export function PersonasView({
               {editingPersonaId ? '編輯分身角色' : '建立新分身委託人'}
             </h2>
             <form className="form-grid" onSubmit={handleSubmitPersona}>
+              <div className="avatar-upload-row">
+                <PersonaAvatar
+                  name={personaName || '分'}
+                  avatarUrl={personaAvatarUrl}
+                  size="xl"
+                />
+                <div style={{ flex: 1, minWidth: 180 }}>
+                  <div className="field-label" style={{ marginBottom: 6 }}>
+                    分身角色照片（選填，自動壓縮裁切）
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                    <input
+                      ref={formFileInputRef}
+                      id="persona-form-avatar-input"
+                      type="file"
+                      accept="image/*"
+                      style={{ display: 'none' }}
+                      onChange={handleFormAvatarChange}
+                    />
+                    <button
+                      type="button"
+                      id="btn-form-upload-avatar"
+                      className="btn btn-sm"
+                      disabled={uploadingFormAvatar || busy}
+                      onClick={() => formFileInputRef.current?.click()}
+                    >
+                      <Upload size={14} />
+                      {uploadingFormAvatar
+                        ? '上傳處理中...'
+                        : personaAvatarUrl
+                          ? '更換照片'
+                          : '上傳照片'}
+                    </button>
+                    {personaAvatarUrl && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={uploadingFormAvatar || busy}
+                        onClick={() => setPersonaAvatarUrl(null)}
+                      >
+                        移除照片
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div className="form-row-2">
                 <div>
                   <label className="field-label" htmlFor="persona-name-input">
@@ -357,16 +478,12 @@ export function PersonasView({
                 />
               </div>
 
-              <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                註：分身頭像照片上傳將於 M2 雲端儲存啟用時加入，目前先以角色代號徽章顯示。
-              </div>
-
               <div style={{ display: 'flex', gap: 8 }}>
                 <button
                   type="submit"
                   id="submit-persona-btn"
                   className="btn btn-primary btn-sm"
-                  disabled={busy || !personaName.trim()}
+                  disabled={busy || uploadingFormAvatar || !personaName.trim()}
                 >
                   <Plus size={15} />
                   {editingPersonaId ? '儲存變更' : '建立分身'}
@@ -410,9 +527,11 @@ export function PersonasView({
                       }}
                     >
                       <div className="persona-card-head">
-                        <div className="persona-avatar-lg">
-                          {persona.name.slice(0, 1)}
-                        </div>
+                        <PersonaAvatar
+                          name={persona.name}
+                          avatarUrl={persona.avatarUrl}
+                          size="lg"
+                        />
                         <div style={{ flex: 1, minWidth: 0 }}>
                           <div className="persona-name">{persona.name}</div>
                           <div className="persona-unit">
@@ -494,9 +613,11 @@ export function PersonasView({
                 }}
               >
                 <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
-                  <div className="persona-avatar-lg">
-                    {selectedPersona.name.slice(0, 1)}
-                  </div>
+                  <PersonaAvatar
+                    name={selectedPersona.name}
+                    avatarUrl={selectedPersona.avatarUrl}
+                    size="xl"
+                  />
                   <div>
                     <h2 className="panel-title" style={{ marginBottom: 2 }}>
                       {selectedPersona.name}
@@ -509,6 +630,41 @@ export function PersonasView({
                         {selectedPersona.description}
                       </div>
                     )}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                      <input
+                        ref={detailFileInputRef}
+                        id="persona-detail-avatar-input"
+                        type="file"
+                        accept="image/*"
+                        style={{ display: 'none' }}
+                        onChange={handleDetailAvatarChange}
+                      />
+                      <button
+                        type="button"
+                        id="btn-detail-upload-avatar"
+                        className="btn btn-sm"
+                        disabled={uploadingDetailAvatar}
+                        onClick={() => detailFileInputRef.current?.click()}
+                      >
+                        <Camera size={14} />
+                        {uploadingDetailAvatar
+                          ? '上傳中...'
+                          : selectedPersona.avatarUrl
+                            ? '更換照片'
+                            : '上傳頭像'}
+                      </button>
+                      {selectedPersona.avatarUrl && (
+                        <button
+                          type="button"
+                          id="btn-detail-remove-avatar"
+                          className="btn btn-ghost btn-sm"
+                          disabled={uploadingDetailAvatar}
+                          onClick={handleQuickRemoveDetailAvatar}
+                        >
+                          移除頭像
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 

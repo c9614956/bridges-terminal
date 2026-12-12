@@ -19,6 +19,7 @@ import {
   reconcileOverdueOrders,
   returnOrderToAvailable,
 } from './orderEngine';
+import { compressAvatarImage } from './imageUtils';
 import { createSeedSnapshot } from './seedData';
 import { supabase } from './supabaseClient';
 
@@ -30,12 +31,24 @@ export interface TerminalDataService {
   createUnit(name: string): Promise<Unit>;
   renameUnit(id: string, name: string): Promise<Unit>;
   deleteUnit(id: string): Promise<void>;
-  createPersona(input: { unitId: string; name: string; description: string }): Promise<Persona>;
+  createPersona(input: {
+    unitId: string;
+    name: string;
+    description: string;
+    avatarUrl?: string | null;
+  }): Promise<Persona>;
   updatePersona(
     id: string,
-    input: { unitId: string; name: string; description: string },
+    input: {
+      unitId: string;
+      name: string;
+      description: string;
+      avatarUrl?: string | null;
+    },
   ): Promise<Persona>;
   deletePersona(id: string): Promise<void>;
+  uploadPersonaAvatar(file: File): Promise<string>;
+  deletePersonaAvatar(avatarUrl: string): Promise<void>;
   createOrderType(input: { name: string; color: string }): Promise<OrderType>;
   updateOrderType(id: string, input: { name: string; color: string }): Promise<OrderType>;
   deleteOrderType(id: string): Promise<void>;
@@ -148,6 +161,7 @@ export class LocalDataService implements TerminalDataService {
     unitId: string;
     name: string;
     description: string;
+    avatarUrl?: string | null;
   }): Promise<Persona> {
     const cleanName = input.name.trim();
     if (!cleanName) throw new Error('分身名稱不可為空');
@@ -158,7 +172,7 @@ export class LocalDataService implements TerminalDataService {
       unitId: input.unitId,
       name: cleanName,
       description: input.description.trim(),
-      avatarUrl: null,
+      avatarUrl: input.avatarUrl ?? null,
       createdAt: new Date().toISOString(),
     };
     writeLocalSnapshot({ ...snapshot, personas: [...snapshot.personas, persona] });
@@ -167,7 +181,12 @@ export class LocalDataService implements TerminalDataService {
 
   async updatePersona(
     id: string,
-    input: { unitId: string; name: string; description: string },
+    input: {
+      unitId: string;
+      name: string;
+      description: string;
+      avatarUrl?: string | null;
+    },
   ): Promise<Persona> {
     const cleanName = input.name.trim();
     if (!cleanName) throw new Error('分身名稱不可為空');
@@ -181,6 +200,7 @@ export class LocalDataService implements TerminalDataService {
           unitId: input.unitId,
           name: cleanName,
           description: input.description.trim(),
+          avatarUrl: input.avatarUrl !== undefined ? input.avatarUrl : p.avatarUrl,
         };
         return updated;
       }
@@ -200,6 +220,15 @@ export class LocalDataService implements TerminalDataService {
       ...snapshot,
       personas: snapshot.personas.filter((p) => p.id !== id),
     });
+  }
+
+  async uploadPersonaAvatar(file: File): Promise<string> {
+    const compressed = await compressAvatarImage(file, 256);
+    return compressed.dataUrl;
+  }
+
+  async deletePersonaAvatar(_avatarUrl: string): Promise<void> {
+    // Local mode stores inline compressed data URLs directly on persona records.
   }
 
   async createOrderType(input: { name: string; color: string }): Promise<OrderType> {
@@ -578,6 +607,7 @@ export class SupabaseDataService implements TerminalDataService {
     unitId: string;
     name: string;
     description: string;
+    avatarUrl?: string | null;
   }): Promise<Persona> {
     const clean = input.name.trim();
     if (!clean) throw new Error('分身名稱不可為空');
@@ -589,6 +619,7 @@ export class SupabaseDataService implements TerminalDataService {
         unit_id: input.unitId,
         name: clean,
         description: input.description.trim(),
+        avatar_url: input.avatarUrl ?? null,
       })
       .select()
       .single();
@@ -598,18 +629,32 @@ export class SupabaseDataService implements TerminalDataService {
 
   async updatePersona(
     id: string,
-    input: { unitId: string; name: string; description: string },
+    input: {
+      unitId: string;
+      name: string;
+      description: string;
+      avatarUrl?: string | null;
+    },
   ): Promise<Persona> {
     const clean = input.name.trim();
     if (!clean) throw new Error('分身名稱不可為空');
     const client = this.getClient();
+    const patch: {
+      unit_id: string;
+      name: string;
+      description: string;
+      avatar_url?: string | null;
+    } = {
+      unit_id: input.unitId,
+      name: clean,
+      description: input.description.trim(),
+    };
+    if (input.avatarUrl !== undefined) {
+      patch.avatar_url = input.avatarUrl;
+    }
     const { data, error } = await client
       .from('personas')
-      .update({
-        unit_id: input.unitId,
-        name: clean,
-        description: input.description.trim(),
-      })
+      .update(patch)
       .eq('id', id)
       .select()
       .single();
@@ -621,6 +666,37 @@ export class SupabaseDataService implements TerminalDataService {
     const client = this.getClient();
     const { error } = await client.from('personas').delete().eq('id', id);
     if (error) throw translatePgError(error, '刪除分身失敗');
+  }
+
+  async uploadPersonaAvatar(file: File): Promise<string> {
+    const client = this.getClient();
+    const { blob, mimeType, ext } = await compressAvatarImage(file, 512);
+    const filePath = `${this.ownerId}/avatar-${Date.now()}-${generateId().slice(0, 8)}.${ext}`;
+    const { error: uploadError } = await client.storage
+      .from('avatars')
+      .upload(filePath, blob, {
+        contentType: mimeType,
+        upsert: false,
+      });
+    if (uploadError) {
+      throw new Error(`分身照片上傳失敗：${uploadError.message}`);
+    }
+    const { data } = client.storage.from('avatars').getPublicUrl(filePath);
+    return data.publicUrl;
+  }
+
+  async deletePersonaAvatar(avatarUrl: string): Promise<void> {
+    const marker = '/storage/v1/object/public/avatars/';
+    const idx = avatarUrl.indexOf(marker);
+    if (idx === -1) return;
+    const rawPath = avatarUrl.slice(idx + marker.length).split('?')[0];
+    if (!rawPath || !rawPath.startsWith(`${this.ownerId}/`)) {
+      return;
+    }
+    const client = this.getClient();
+    await client.storage.from('avatars').remove([rawPath]).catch(() => {
+      // Best-effort cleanup; ignore missing objects
+    });
   }
 
   async createOrderType(input: { name: string; color: string }): Promise<OrderType> {

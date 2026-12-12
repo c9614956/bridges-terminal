@@ -285,6 +285,7 @@ export function App() {
     unitId: string;
     name: string;
     description: string;
+    avatarUrl?: string | null;
   }) {
     if (!service) throw new Error('資料服務尚未初始化');
     const created = await service.createPersona(input);
@@ -294,33 +295,77 @@ export function App() {
 
   async function handleUpdatePersona(
     id: string,
-    input: { unitId: string; name: string; description: string },
+    input: {
+      unitId: string;
+      name: string;
+      description: string;
+      avatarUrl?: string | null;
+    },
   ) {
     if (!service) return;
+    const prevAvatar =
+      snapshot.personas.find((p) => p.id === id)?.avatarUrl ?? null;
     const updated = await service.updatePersona(id, input);
     setSnapshot((prev) => ({
       ...prev,
       personas: prev.personas.map((p) => (p.id === id ? updated : p)),
     }));
+    if (
+      input.avatarUrl !== undefined &&
+      prevAvatar &&
+      prevAvatar !== updated.avatarUrl
+    ) {
+      await service.deletePersonaAvatar(prevAvatar);
+    }
+  }
+
+  async function handleUploadPersonaAvatar(file: File): Promise<string> {
+    if (!service) throw new Error('資料服務尚未初始化');
+    return service.uploadPersonaAvatar(file);
+  }
+
+  async function handleQuickUpdatePersonaAvatar(
+    personaId: string,
+    file: File | null,
+  ) {
+    if (!service) throw new Error('資料服務尚未初始化');
+    const target = snapshot.personas.find((p) => p.id === personaId);
+    if (!target) throw new Error('找不到指定分身');
+    const nextAvatarUrl = file ? await service.uploadPersonaAvatar(file) : null;
+    await handleUpdatePersona(personaId, {
+      unitId: target.unitId,
+      name: target.name,
+      description: target.description,
+      avatarUrl: nextAvatarUrl,
+    });
+    showToast(
+      file ? `已更新「${target.name}」頭像照片` : `已移除「${target.name}」頭像照片`,
+    );
   }
 
   async function handleDeletePersona(id: string) {
     if (!service) return;
+    const prevAvatar =
+      snapshot.personas.find((p) => p.id === id)?.avatarUrl ?? null;
     await service.deletePersona(id);
     setSnapshot((prev) => ({
       ...prev,
       personas: prev.personas.filter((p) => p.id !== id),
     }));
+    if (prevAvatar) {
+      await service.deletePersonaAvatar(prevAvatar);
+    }
   }
 
   // Order Type mutations
   async function handleCreateOrderType(input: { name: string; color: string }) {
-    if (!service) return;
+    if (!service) throw new Error('資料服務尚未初始化');
     const created = await service.createOrderType(input);
     setSnapshot((prev) => ({
       ...prev,
       orderTypes: [...prev.orderTypes, created],
     }));
+    return created;
   }
 
   async function handleUpdateOrderType(
@@ -443,6 +488,9 @@ export function App() {
                 isEmptyWorkspace={isEmptyWorkspace}
                 onBootstrapStarter={() => handleBootstrapStarterSetup(true)}
                 onNavigateToPersonas={() => setActiveView('personas')}
+                onCreateOrderType={handleCreateOrderType}
+                onUpdateOrderType={handleUpdateOrderType}
+                onDeleteOrderType={handleDeleteOrderType}
                 onAccept={handleAcceptOrder}
                 onReturn={handleReturnOrder}
                 onFail={handleFailOrder}
@@ -465,6 +513,8 @@ export function App() {
                 onCreatePersona={handleCreatePersona}
                 onUpdatePersona={handleUpdatePersona}
                 onDeletePersona={handleDeletePersona}
+                onUploadAvatar={handleUploadPersonaAvatar}
+                onQuickUpdateAvatar={handleQuickUpdatePersonaAvatar}
                 onOpenOrderForPersona={(pid) => openFreshOrderModal(pid)}
               />
             )}
@@ -507,6 +557,9 @@ export function App() {
           onSubmit={handleCreateOrder}
           onNavigateToPersonas={() => setActiveView('personas')}
           onBootstrapStarter={() => handleBootstrapStarterSetup(false)}
+          onCreateOrderType={handleCreateOrderType}
+          onUpdateOrderType={handleUpdateOrderType}
+          onDeleteOrderType={handleDeleteOrderType}
         />
       )}
 

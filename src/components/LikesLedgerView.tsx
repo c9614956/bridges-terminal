@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { ThumbsUp } from 'lucide-react';
 import type { LikesLedgerEntry, Order, Persona, Unit } from '../types/domain';
 import { formatTaiwanDateTime } from '../lib/taiwanTime';
+import { PersonaAvatar } from './PersonaAvatar';
 
 interface LikesLedgerViewProps {
   personas: Persona[];
@@ -154,7 +155,14 @@ export function LikesLedgerView({
                   return (
                     <tr key={row.personaId}>
                       <td style={{ fontWeight: 600 }}>
-                        {persona?.name ?? '未知分身'}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <PersonaAvatar
+                            name={persona?.name ?? '?'}
+                            avatarUrl={persona?.avatarUrl ?? null}
+                            size="sm"
+                          />
+                          <span>{persona?.name ?? '未知分身'}</span>
+                        </div>
                       </td>
                       <td style={{ color: 'var(--text-secondary)' }}>
                         {unit?.name ?? '未分類'}

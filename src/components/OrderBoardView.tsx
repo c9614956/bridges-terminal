@@ -7,7 +7,9 @@ import {
   CopyPlus,
   Plus,
   RotateCcw,
+  Tag,
   ThumbsUp,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -23,6 +25,8 @@ import type {
 import { BOARD_STATUS_ORDER, STATUS_META } from '../lib/constants';
 import { sortOrders } from '../lib/orderEngine';
 import { formatCountdownHint, formatTaiwanDateTime } from '../lib/taiwanTime';
+import { OrderTypeManager } from './OrderTypeManager';
+import { PersonaAvatar } from './PersonaAvatar';
 
 interface OrderBoardViewProps {
   orders: Order[];
@@ -33,6 +37,12 @@ interface OrderBoardViewProps {
   isEmptyWorkspace?: boolean;
   onBootstrapStarter?: () => Promise<void>;
   onNavigateToPersonas?: () => void;
+  onCreateOrderType: (input: { name: string; color: string }) => Promise<OrderType>;
+  onUpdateOrderType: (
+    id: string,
+    input: { name: string; color: string },
+  ) => Promise<void>;
+  onDeleteOrderType: (id: string) => Promise<void>;
   onAccept: (orderId: string) => void;
   onReturn: (orderId: string) => void;
   onFail: (orderId: string) => void;
@@ -50,6 +60,9 @@ export function OrderBoardView({
   isEmptyWorkspace = false,
   onBootstrapStarter,
   onNavigateToPersonas,
+  onCreateOrderType,
+  onUpdateOrderType,
+  onDeleteOrderType,
   onAccept,
   onReturn,
   onFail,
@@ -63,6 +76,7 @@ export function OrderBoardView({
   const [sortBy, setSortBy] = useState<SortField>('createdAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
   const [bootstrapping, setBootstrapping] = useState(false);
+  const [typeModalOpen, setTypeModalOpen] = useState(false);
 
   const personaById = useMemo(
     () => new Map(personas.map((p) => [p.id, p])),
@@ -183,6 +197,16 @@ export function OrderBoardView({
               </option>
             ))}
           </select>
+
+          <button
+            type="button"
+            id="btn-manage-order-types"
+            className="btn btn-ghost btn-sm"
+            onClick={() => setTypeModalOpen(true)}
+          >
+            <Tag size={14} />
+            自訂訂單類型
+          </button>
         </div>
 
         <div className="toolbar-group">
@@ -358,9 +382,11 @@ export function OrderBoardView({
                 </div>
 
                 <div className="persona-line">
-                  <div className="persona-avatar-sm">
-                    {persona ? persona.name.slice(0, 1) : '?'}
-                  </div>
+                  <PersonaAvatar
+                    name={persona?.name ?? '?'}
+                    avatarUrl={persona?.avatarUrl ?? null}
+                    size="sm"
+                  />
                   <div className="persona-meta">
                     <span className="persona-name">
                       {persona?.name ?? '未知分身'}
@@ -445,6 +471,42 @@ export function OrderBoardView({
               </article>
             );
           })}
+        </div>
+      )}
+
+      {typeModalOpen && (
+        <div
+          id="order-types-modal"
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="order-types-modal-title"
+        >
+          <div className="modal-dialog">
+            <div className="modal-header">
+              <div>
+                <div className="page-eyebrow">CUSTOM ORDER TYPES</div>
+                <h2 id="order-types-modal-title" className="modal-title">
+                  自訂訂單類型管理
+                </h2>
+              </div>
+              <button
+                type="button"
+                id="order-types-modal-close"
+                className="icon-btn"
+                aria-label="關閉視窗"
+                onClick={() => setTypeModalOpen(false)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <OrderTypeManager
+              orderTypes={orderTypes}
+              onCreateOrderType={onCreateOrderType}
+              onUpdateOrderType={onUpdateOrderType}
+              onDeleteOrderType={onDeleteOrderType}
+            />
+          </div>
         </div>
       )}
     </section>

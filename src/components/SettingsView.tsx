@@ -1,13 +1,13 @@
-import { useState, type FormEvent } from 'react';
-import { Check, Cloud, Edit2, LogOut, Plus, RotateCcw, Trash2, X } from 'lucide-react';
+import { useState } from 'react';
+import { Cloud, LogOut, RotateCcw } from 'lucide-react';
 import type { DataMode, OrderType } from '../types/domain';
-import { ORDER_TYPE_COLOR_PRESETS } from '../lib/constants';
+import { OrderTypeManager } from './OrderTypeManager';
 
 interface SettingsViewProps {
   mode: DataMode;
   userEmail: string | null;
   orderTypes: OrderType[];
-  onCreateOrderType: (input: { name: string; color: string }) => Promise<void>;
+  onCreateOrderType: (input: { name: string; color: string }) => Promise<OrderType>;
   onUpdateOrderType: (
     id: string,
     input: { name: string; color: string },
@@ -27,56 +27,8 @@ export function SettingsView({
   onSignOut,
   onResetDemoData,
 }: SettingsViewProps) {
-  const [newName, setNewName] = useState('');
-  const [newColor, setNewColor] = useState(ORDER_TYPE_COLOR_PRESETS[0]);
-
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editName, setEditName] = useState('');
-  const [editColor, setEditColor] = useState(ORDER_TYPE_COLOR_PRESETS[0]);
-
   const [confirmReset, setConfirmReset] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  async function handleAddType(e: FormEvent) {
-    e.preventDefault();
-    setError(null);
-    if (!newName.trim()) return;
-    setBusy(true);
-    try {
-      await onCreateOrderType({ name: newName, color: newColor });
-      setNewName('');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '新增訂單類型失敗');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleSaveEdit(id: string) {
-    setError(null);
-    setBusy(true);
-    try {
-      await onUpdateOrderType(id, { name: editName, color: editColor });
-      setEditingId(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '更新訂單類型失敗');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleDelete(id: string) {
-    setError(null);
-    setBusy(true);
-    try {
-      await onDeleteOrderType(id);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '刪除訂單類型失敗');
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function handleResetDemo() {
     if (!onResetDemoData) return;
@@ -103,154 +55,15 @@ export function SettingsView({
         </div>
       </div>
 
-      {error && <div className="banner error">{error}</div>}
-
       {/* Order Types Management */}
       <div className="panel">
         <h2 className="panel-title">自訂訂單類型管理</h2>
-        <form className="form-grid" onSubmit={handleAddType} style={{ marginBottom: 18 }}>
-          <div className="form-row-2">
-            <div>
-              <label className="field-label" htmlFor="new-order-type-name">
-                類型名稱
-              </label>
-              <input
-                id="new-order-type-name"
-                type="text"
-                className="input-control"
-                placeholder="例如：財務類訂單、健身類訂單"
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-              />
-            </div>
-
-            <div>
-              <span className="field-label">標籤色標</span>
-              <div className="color-swatch-row">
-                {ORDER_TYPE_COLOR_PRESETS.map((color) => (
-                  <button
-                    key={color}
-                    type="button"
-                    aria-label={`選擇顏色 ${color}`}
-                    className={`color-swatch ${newColor === color ? 'active' : ''}`}
-                    style={{ backgroundColor: color }}
-                    onClick={() => setNewColor(color)}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <button
-              type="submit"
-              id="add-order-type-btn"
-              className="btn btn-primary btn-sm"
-              disabled={busy || !newName.trim()}
-            >
-              <Plus size={15} />
-              新增訂單類型
-            </button>
-          </div>
-        </form>
-
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-          {orderTypes.map((type) => (
-            <div
-              key={type.id}
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 10,
-                padding: '10px 12px',
-                backgroundColor: 'var(--bg-elevated)',
-                borderRadius: 'var(--radius-sm)',
-                border: '1px solid var(--border-subtle)',
-              }}
-            >
-              {editingId === type.id ? (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    gap: 10,
-                    flex: 1,
-                  }}
-                >
-                  <input
-                    type="text"
-                    className="input-control"
-                    style={{ maxWidth: 220 }}
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                  />
-                  <div className="color-swatch-row">
-                    {ORDER_TYPE_COLOR_PRESETS.map((color) => (
-                      <button
-                        key={color}
-                        type="button"
-                        className={`color-swatch ${editColor === color ? 'active' : ''}`}
-                        style={{ backgroundColor: color, width: 22, height: 22 }}
-                        onClick={() => setEditColor(color)}
-                      />
-                    ))}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-success btn-sm"
-                    onClick={() => handleSaveEdit(type.id)}
-                  >
-                    <Check size={14} />
-                    儲存
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    onClick={() => setEditingId(null)}
-                  >
-                    <X size={14} />
-                    取消
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <span className="type-pill">
-                    <span
-                      className="type-dot"
-                      style={{ backgroundColor: type.color }}
-                    />
-                    {type.name}
-                  </span>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => {
-                        setEditingId(type.id);
-                        setEditName(type.name);
-                        setEditColor(type.color);
-                      }}
-                    >
-                      <Edit2 size={13} />
-                      編輯
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-danger btn-sm"
-                      onClick={() => handleDelete(type.id)}
-                    >
-                      <Trash2 size={13} />
-                      刪除
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          ))}
-        </div>
+        <OrderTypeManager
+          orderTypes={orderTypes}
+          onCreateOrderType={onCreateOrderType}
+          onUpdateOrderType={onUpdateOrderType}
+          onDeleteOrderType={onDeleteOrderType}
+        />
       </div>
 
       {/* Cloud Sync Panel */}

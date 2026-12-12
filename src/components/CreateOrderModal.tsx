@@ -1,8 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { CopyPlus, X } from 'lucide-react';
+import { CopyPlus, Tag, X } from 'lucide-react';
 import type { CreateOrderInput, OrderType, Persona, Unit } from '../types/domain';
 import { DIFFICULTY_LEVELS } from '../lib/constants';
 import { buildTaiwanDeadlineIso, getTaiwanDateString } from '../lib/taiwanTime';
+import { OrderTypeManager } from './OrderTypeManager';
+import { PersonaAvatar } from './PersonaAvatar';
 
 interface CreateOrderModalProps {
   personas: Persona[];
@@ -14,6 +16,12 @@ interface CreateOrderModalProps {
   onSubmit: (input: CreateOrderInput) => Promise<void>;
   onNavigateToPersonas: () => void;
   onBootstrapStarter?: () => Promise<void>;
+  onCreateOrderType: (input: { name: string; color: string }) => Promise<OrderType>;
+  onUpdateOrderType: (
+    id: string,
+    input: { name: string; color: string },
+  ) => Promise<void>;
+  onDeleteOrderType: (id: string) => Promise<void>;
 }
 
 export function CreateOrderModal({
@@ -26,6 +34,9 @@ export function CreateOrderModal({
   onSubmit,
   onNavigateToPersonas,
   onBootstrapStarter,
+  onCreateOrderType,
+  onUpdateOrderType,
+  onDeleteOrderType,
 }: CreateOrderModalProps) {
   const unitMap = new Map(units.map((u) => [u.id, u.name]));
 
@@ -48,10 +59,12 @@ export function CreateOrderModal({
   );
   const [submitting, setSubmitting] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
+  const [showTypeDrawer, setShowTypeDrawer] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const effectivePersonaId = personaId || personas[0]?.id || '';
   const effectiveOrderTypeId = orderTypeId || orderTypes[0]?.id || '';
+  const selectedPersona = personas.find((p) => p.id === effectivePersonaId) ?? null;
 
   const selectedLevel =
     DIFFICULTY_LEVELS.find((item) => item.level === difficulty) ??
@@ -176,27 +189,39 @@ export function CreateOrderModal({
             </button>
           </div>
         ) : orderTypes.length === 0 ? (
-          <div className="empty-state">
-            <p style={{ margin: '0 0 12px' }}>
-              尚未建立任何訂單類型（例如工作類、生活類），請先建立訂單類型。
-            </p>
-            {onBootstrapStarter && (
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                disabled={bootstrapping}
-                onClick={async () => {
-                  setBootstrapping(true);
-                  try {
-                    await onBootstrapStarter();
-                  } finally {
-                    setBootstrapping(false);
-                  }
-                }}
-              >
-                {bootstrapping ? '建立中...' : '一鍵建立常用單位與訂單類型'}
-              </button>
-            )}
+          <div className="stack-lg" style={{ gap: 12 }}>
+            <div className="empty-state" style={{ padding: 20 }}>
+              <p style={{ margin: '0 0 12px' }}>
+                尚未建立任何訂單類型，你可以下方自訂類型，或一鍵建立常用類型：
+              </p>
+              {onBootstrapStarter && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={bootstrapping}
+                  onClick={async () => {
+                    setBootstrapping(true);
+                    try {
+                      await onBootstrapStarter();
+                    } finally {
+                      setBootstrapping(false);
+                    }
+                  }}
+                >
+                  {bootstrapping ? '建立中...' : '一鍵建立常用單位與訂單類型'}
+                </button>
+              )}
+            </div>
+            <div className="inline-type-drawer">
+              <OrderTypeManager
+                orderTypes={orderTypes}
+                compact
+                onCreateOrderType={onCreateOrderType}
+                onUpdateOrderType={onUpdateOrderType}
+                onDeleteOrderType={onDeleteOrderType}
+                onCreated={(created) => setOrderTypeId(created.id)}
+              />
+            </div>
           </div>
         ) : (
           <form className="form-grid" onSubmit={handleFormSubmit}>
@@ -205,25 +230,57 @@ export function CreateOrderModal({
                 <label className="field-label" htmlFor="order-persona-select">
                   訂單委託人（分身）
                 </label>
-                <select
-                  id="order-persona-select"
-                  className="select-control"
-                  style={{ width: '100%' }}
-                  value={effectivePersonaId}
-                  onChange={(e) => setPersonaId(e.target.value)}
-                >
-                  {personas.map((persona) => (
-                    <option key={persona.id} value={persona.id}>
-                      {persona.name}（{unitMap.get(persona.unitId) ?? '未分類'}）
-                    </option>
-                  ))}
-                </select>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  {selectedPersona && (
+                    <PersonaAvatar
+                      name={selectedPersona.name}
+                      avatarUrl={selectedPersona.avatarUrl}
+                      size="md"
+                    />
+                  )}
+                  <select
+                    id="order-persona-select"
+                    className="select-control"
+                    style={{ width: '100%' }}
+                    value={effectivePersonaId}
+                    onChange={(e) => setPersonaId(e.target.value)}
+                  >
+                    {personas.map((persona) => (
+                      <option key={persona.id} value={persona.id}>
+                        {persona.name}（{unitMap.get(persona.unitId) ?? '未分類'}）
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
-                <label className="field-label" htmlFor="order-type-select">
-                  訂單類型
-                </label>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: 6,
+                  }}
+                >
+                  <label
+                    className="field-label"
+                    htmlFor="order-type-select"
+                    style={{ marginBottom: 0 }}
+                  >
+                    訂單類型
+                  </label>
+                  <button
+                    type="button"
+                    id="btn-inline-manage-types"
+                    className="btn btn-ghost btn-sm"
+                    style={{ padding: '2px 8px', fontSize: 12 }}
+                    onClick={() => setShowTypeDrawer((prev) => !prev)}
+                  >
+                    <Tag size={12} />
+                    {showTypeDrawer ? '收起管理' : '+ 自訂／修改類型'}
+                  </button>
+                </div>
                 <select
                   id="order-type-select"
                   className="select-control"
@@ -239,6 +296,22 @@ export function CreateOrderModal({
                 </select>
               </div>
             </div>
+
+            {showTypeDrawer && (
+              <div className="inline-type-drawer" id="inline-order-type-drawer">
+                <OrderTypeManager
+                  orderTypes={orderTypes}
+                  compact
+                  onCreateOrderType={onCreateOrderType}
+                  onUpdateOrderType={onUpdateOrderType}
+                  onDeleteOrderType={onDeleteOrderType}
+                  onCreated={(created) => {
+                    setOrderTypeId(created.id);
+                    setShowTypeDrawer(false);
+                  }}
+                />
+              </div>
+            )}
 
             <div>
               <label className="field-label" htmlFor="order-title-input">
