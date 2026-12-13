@@ -2,18 +2,28 @@ export type OrderStatus =
   | 'scheduled'
   | 'available'
   | 'accepted'
+  | 'paused'
   | 'completed'
   | 'failed'
-  | 'expired';
+  | 'expired'
+  | 'cancelled';
 
 export type ActiveBoardStatus =
   | 'available'
   | 'accepted'
+  | 'paused'
   | 'completed'
   | 'failed'
-  | 'expired';
+  | 'expired'
+  | 'cancelled';
 
-export type BoardTabStatus = OrderStatus;
+export type BoardTabStatus =
+  | 'available'
+  | 'accepted'
+  | 'completed'
+  | 'closed'
+  | 'paused'
+  | 'scheduled';
 
 export type BonusMode = 'none' | 'early_per_day' | 'decay_from_release';
 
@@ -23,7 +33,97 @@ export type SortDirection = 'asc' | 'desc';
 
 export type DataMode = 'supabase' | 'local';
 
-export type AppView = 'board' | 'personas' | 'ledger' | 'settings';
+export type AppView = 'board' | 'recurring' | 'personas' | 'ledger' | 'settings';
+
+export type RecurrenceType =
+  | 'daily'
+  | 'weekly'
+  | 'monthly_days'
+  | 'yearly_dates'
+  | 'specific_dates'
+  | 'after_completion_days';
+
+export type OverlapPolicy = 'stack' | 'skip_if_open';
+
+export type RecurrenceEndMode = 'never' | 'until_date' | 'max_occurrences';
+
+export type RecurringDeadlineMode = 'relative_days' | 'monthly_fixed_day';
+
+export interface YearMonthDay {
+  month: number;
+  day: number;
+}
+
+export interface RecurrenceConfig {
+  intervalDays?: number;
+  intervalWeeks?: number;
+  weekdays?: number[];
+  intervalMonths?: number;
+  monthDays?: number[];
+  includeLastDay?: boolean;
+  intervalYears?: number;
+  yearDates?: YearMonthDay[];
+  specificDates?: string[];
+  afterCompletionDays?: number;
+  deadlineMode?: RecurringDeadlineMode;
+  deadlineOffsetDays?: number;
+  deadlineDayOfMonth?: number;
+  deadlineMonthOffset?: number;
+  deadlineTime?: string;
+}
+
+export interface RecurringRule {
+  id: string;
+  personaId: string;
+  orderTypeId: string;
+  title: string;
+  description: string;
+  difficulty: number;
+  isTimed: boolean;
+  autoAccept: boolean;
+  bonusMode: BonusMode;
+  bonusPerDay: number;
+  bonusInitial: number;
+  bonusDecayPerDay: number;
+  recurrenceType: RecurrenceType;
+  recurrenceConfig: RecurrenceConfig;
+  overlapPolicy: OverlapPolicy;
+  endMode: RecurrenceEndMode;
+  endDate: string | null;
+  maxOccurrences: number | null;
+  generatedCount: number;
+  anchorDate: string;
+  lastGeneratedDate: string | null;
+  nextRunDate: string | null;
+  templateAttachments: AttachmentInput[];
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface CreateRecurringRuleInput {
+  personaId: string;
+  orderTypeId: string;
+  title: string;
+  description: string;
+  difficulty: number;
+  isTimed: boolean;
+  autoAccept: boolean;
+  bonusMode?: BonusMode;
+  bonusPerDay?: number;
+  bonusInitial?: number;
+  bonusDecayPerDay?: number;
+  recurrenceType: RecurrenceType;
+  recurrenceConfig: RecurrenceConfig;
+  overlapPolicy: OverlapPolicy;
+  endMode: RecurrenceEndMode;
+  endDate?: string | null;
+  maxOccurrences?: number | null;
+  anchorDate: string;
+  templateAttachments?: AttachmentInput[];
+  isActive?: boolean;
+}
+
+export type UpdateRecurringRuleInput = CreateRecurringRuleInput;
 
 export interface Unit {
   id: string;
@@ -71,12 +171,15 @@ export interface Order {
   bonusDecayPerDay: number;
   awardedBaseLikes: number;
   awardedBonusLikes: number;
+  seriesBonusLikes: number;
   seriesId: string | null;
   seriesPosition: number | null;
   releaseNextOnFailOrExpire: boolean;
   recurringRuleId: string | null;
+  recurringOccurrenceDate: string | null;
   clonedFromOrderId: string | null;
   currentVersion: number;
+  availableUnread: boolean;
   acceptedUnread: boolean;
 }
 
@@ -86,6 +189,7 @@ export interface LikesLedgerEntry {
   personaId: string;
   baseLikes: number;
   bonusLikes: number;
+  seriesBonusLikes: number;
   totalLikes: number;
   awardedAt: string;
 }
@@ -95,6 +199,8 @@ export interface OrderSeries {
   personaId: string;
   title: string;
   description: string;
+  completionBonusBase: number;
+  completionBonusScaled: number;
   createdAt: string;
 }
 
@@ -125,6 +231,17 @@ export interface SeriesSummary {
   totalBaseLikes: number;
 }
 
+export interface SeriesCompletionBonusResult {
+  totalSeriesBonus: number;
+  basePart: number;
+  scaledPart: number;
+  weightedRatio: number;
+  hasBonusSteps: boolean;
+  eligibleOrderCount: number;
+  totalDifficultyWeight: number;
+  summary: string;
+}
+
 export interface CreateSeriesStepInput {
   orderTypeId: string;
   title: string;
@@ -147,6 +264,8 @@ export interface CreateSeriesInput {
   personaId: string;
   title: string;
   description: string;
+  completionBonusBase?: number;
+  completionBonusScaled?: number;
   steps: CreateSeriesStepInput[];
 }
 
@@ -183,9 +302,13 @@ export interface SettlementPayload {
   personaUnitName: string;
   personaAvatarUrl: string | null;
   baseLikes: number;
+  orderBonusLikes: number;
+  seriesBonusLikes: number;
   bonusLikes: number;
   totalLikes: number;
   bonusSummary: string;
+  seriesBonusRatio?: number;
+  seriesBonusSummary?: string;
   previousTotalLikes: number;
   newTotalLikes: number;
   unlockedOrders?: Order[];
@@ -206,6 +329,7 @@ export interface TerminalSnapshot {
   personas: Persona[];
   orderTypes: OrderType[];
   series: OrderSeries[];
+  recurringRules: RecurringRule[];
   orders: Order[];
   attachments: OrderAttachment[];
   ledger: LikesLedgerEntry[];

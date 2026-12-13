@@ -29,8 +29,11 @@ import type {
   SeriesSummary,
   Unit,
 } from '../types/domain';
-import { ALL_STATUS_META } from '../lib/constants';
-import { isSeriesPredecessorSatisfied } from '../lib/orderEngine';
+import { ALL_STATUS_META, MAX_SERIES_STEPS } from '../lib/constants';
+import {
+  computeSeriesCompletionBonus,
+  isSeriesPredecessorSatisfied,
+} from '../lib/orderEngine';
 import { formatTaiwanDate, formatTaiwanDateTime } from '../lib/taiwanTime';
 import { HoverImageTrigger } from './ImageZoomPreview';
 import { PersonaAvatar } from './PersonaAvatar';
@@ -45,7 +48,12 @@ interface SeriesDetailModalProps {
   onClose: () => void;
   onUpdateSeries: (
     seriesId: string,
-    input: { title: string; description: string },
+    input: {
+      title: string;
+      description: string;
+      completionBonusBase?: number;
+      completionBonusScaled?: number;
+    },
   ) => Promise<void>;
   onOpenAppendStep: (series: OrderSeries) => void;
   onReorderSteps: (seriesId: string, orderedIds: string[]) => Promise<void>;
@@ -82,8 +90,19 @@ export function SeriesDetailModal({
   const [editingMeta, setEditingMeta] = useState(false);
   const [titleDraft, setTitleDraft] = useState(summary.series.title);
   const [descDraft, setDescDraft] = useState(summary.series.description);
+  const [bonusBaseDraft, setBonusBaseDraft] = useState(
+    String(summary.series.completionBonusBase),
+  );
+  const [bonusScaledDraft, setBonusScaledDraft] = useState(
+    String(summary.series.completionBonusScaled),
+  );
   const [savingMeta, setSavingMeta] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const seriesBonusPreview = computeSeriesCompletionBonus(
+    summary.series,
+    summary.orders,
+  );
 
   const progressPercent =
     summary.totalCount > 0
@@ -98,6 +117,11 @@ export function SeriesDetailModal({
       await onUpdateSeries(summary.series.id, {
         title: titleDraft,
         description: descDraft,
+        completionBonusBase: Math.max(0, Math.floor(Number(bonusBaseDraft) || 0)),
+        completionBonusScaled: Math.max(
+          0,
+          Math.floor(Number(bonusScaledDraft) || 0),
+        ),
       });
       setEditingMeta(false);
     } catch (err) {
@@ -161,11 +185,13 @@ export function SeriesDetailModal({
               onClick={() => {
                 setTitleDraft(summary.series.title);
                 setDescDraft(summary.series.description);
+                setBonusBaseDraft(String(summary.series.completionBonusBase));
+                setBonusScaledDraft(String(summary.series.completionBonusScaled));
                 setEditingMeta((prev) => !prev);
               }}
             >
               <Edit2 size={13} />
-              {editingMeta ? '取消編輯' : '編輯系列名稱'}
+              {editingMeta ? '取消編輯' : '編輯系列設定'}
             </button>
             <button
               type="button"
@@ -209,6 +235,34 @@ export function SeriesDetailModal({
                   value={descDraft}
                   onChange={(e) => setDescDraft(e.target.value)}
                 />
+              </div>
+              <div className="form-row-2">
+                <div>
+                  <label className="field-label" htmlFor="edit-series-bonus-base-input">
+                    全系列固定完工讚（X）
+                  </label>
+                  <input
+                    id="edit-series-bonus-base-input"
+                    type="number"
+                    min={0}
+                    className="input-control"
+                    value={bonusBaseDraft}
+                    onChange={(e) => setBonusBaseDraft(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="edit-series-bonus-scaled-input">
+                    加權浮動滿額（Y）
+                  </label>
+                  <input
+                    id="edit-series-bonus-scaled-input"
+                    type="number"
+                    min={0}
+                    className="input-control"
+                    value={bonusScaledDraft}
+                    onChange={(e) => setBonusScaledDraft(e.target.value)}
+                  />
+                </div>
               </div>
               <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                 <button
@@ -256,6 +310,34 @@ export function SeriesDetailModal({
           <div className="progress-track" style={{ marginTop: 10 }}>
             <div className="progress-fill" style={{ width: `${progressPercent}%` }} />
           </div>
+
+          {(summary.series.completionBonusBase > 0 ||
+            summary.series.completionBonusScaled > 0) && (
+            <div
+              className="mono"
+              id="series-weighted-bonus-preview"
+              style={{
+                marginTop: 10,
+                paddingTop: 10,
+                borderTop: '1px solid var(--border-subtle)',
+                fontSize: 12,
+                color: 'var(--accent-cyan)',
+                display: 'flex',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                gap: 8,
+              }}
+            >
+              <span>
+                全系列完工獎勵：{summary.series.completionBonusBase} + {summary.series.completionBonusScaled} × 加權取得率
+              </span>
+              <span>
+                {seriesBonusPreview.hasBonusSteps
+                  ? `目前加權達成率 ${Math.round(seriesBonusPreview.weightedRatio * 100)}% → 預估 +${seriesBonusPreview.totalSeriesBonus.toLocaleString()} 讚`
+                  : `無額外讚步驟（完工固定 +${summary.series.completionBonusBase} 讚）`}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Timed Series Alert */}
@@ -507,10 +589,13 @@ export function SeriesDetailModal({
             type="button"
             id="btn-append-series-step"
             className="btn btn-primary"
+            disabled={summary.totalCount >= MAX_SERIES_STEPS}
             onClick={() => onOpenAppendStep(summary.series)}
           >
             <Plus size={16} />
-            在尾端追加新步驟
+            {summary.totalCount >= MAX_SERIES_STEPS
+              ? `已達系列上限 ${MAX_SERIES_STEPS} 單`
+              : `在尾端追加新步驟（目前 ${summary.totalCount} / ${MAX_SERIES_STEPS}）`}
           </button>
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             關閉

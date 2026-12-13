@@ -249,7 +249,14 @@ export function LikesLedgerView({
                         {order ? `Lv.${order.difficulty}` : '—'}
                       </td>
                       <td className="mono">{entry.baseLikes.toLocaleString()}</td>
-                      <td className="mono">{entry.bonusLikes.toLocaleString()}</td>
+                      <td className="mono">
+                        {entry.bonusLikes.toLocaleString()}
+                        {entry.seriesBonusLikes > 0 && (
+                          <span style={{ display: 'block', fontSize: 11, color: 'var(--accent-cyan)' }}>
+                            含系列獎勵 +{entry.seriesBonusLikes.toLocaleString()}
+                          </span>
+                        )}
+                      </td>
                       <td
                         className="mono"
                         style={{ color: 'var(--accent-amber)', fontWeight: 700 }}

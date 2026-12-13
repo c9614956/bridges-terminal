@@ -8,8 +8,10 @@ import {
   Eye,
   EyeOff,
   Layers,
+  Pause,
   Play,
   Plus,
+  Repeat,
   RotateCcw,
   Tag,
   ThumbsUp,
@@ -25,6 +27,7 @@ import type {
   OrderSeries,
   OrderType,
   Persona,
+  RecurringRule,
   SeriesSummary,
   SortDirection,
   SortField,
@@ -32,15 +35,17 @@ import type {
 } from '../types/domain';
 import {
   ALL_STATUS_META,
-  BOARD_STATUS_ORDER,
+  BOARD_TAB_META,
+  BOARD_TAB_ORDER,
+  CLOSED_STATUSES,
   getDifficultyColor,
-  STATUS_META,
 } from '../lib/constants';
 import {
   computeSeriesSummary,
   evaluateBonusLikes,
   sortOrders,
 } from '../lib/orderEngine';
+import { formatRecurrenceSummary } from '../lib/recurringEngine';
 import {
   formatCountdownHint,
   formatTaiwanDateTime,
@@ -55,6 +60,7 @@ interface OrderBoardViewProps {
   units: Unit[];
   orderTypes: OrderType[];
   series?: OrderSeries[];
+  recurringRules?: RecurringRule[];
   attachments?: OrderAttachment[];
   busyOrderId: string | null;
   isEmptyWorkspace?: boolean;
@@ -71,7 +77,12 @@ interface OrderBoardViewProps {
   onFail: (orderId: string) => void;
   onComplete: (orderId: string) => void;
   onReopen: (orderId: string) => void;
-  onMarkAcceptedRead: (orderId: string) => void;
+  onPause: (orderId: string) => void;
+  onResume: (orderId: string) => void;
+  onCancel: (orderId: string) => void;
+  onRestore: (orderId: string) => void;
+  onToggleRecurringRuleActive?: (ruleId: string, isActive: boolean) => void;
+  onMarkOrderRead: (orderId: string) => void;
   onReleaseNow: (orderId: string) => void;
   onEditOrder: (order: Order) => void;
   onCloneOrder: (order: Order) => void;
@@ -86,6 +97,7 @@ export function OrderBoardView({
   units,
   orderTypes,
   series = [],
+  recurringRules = [],
   attachments = [],
   busyOrderId,
   isEmptyWorkspace = false,
@@ -99,7 +111,12 @@ export function OrderBoardView({
   onFail,
   onComplete,
   onReopen,
-  onMarkAcceptedRead,
+  onPause,
+  onResume,
+  onCancel,
+  onRestore,
+  onToggleRecurringRuleActive,
+  onMarkOrderRead,
   onReleaseNow,
   onEditOrder,
   onCloneOrder,
@@ -145,20 +162,42 @@ export function OrderBoardView({
     return map;
   }, [attachments]);
 
-  const statusCounts = useMemo(() => {
+  const pausedRecurringRules = useMemo(
+    () => recurringRules.filter((r) => !r.isActive),
+    [recurringRules],
+  );
+
+  const tabCounts = useMemo(() => {
     const counts: Record<BoardTabStatus, number> = {
       available: 0,
       accepted: 0,
       completed: 0,
-      failed: 0,
-      expired: 0,
+      closed: 0,
+      paused: 0,
       scheduled: 0,
     };
     for (const order of orders) {
-      counts[order.status] += 1;
+      if (CLOSED_STATUSES.includes(order.status)) {
+        counts.closed += 1;
+      } else if (
+        order.status === 'available' ||
+        order.status === 'accepted' ||
+        order.status === 'completed' ||
+        order.status === 'paused' ||
+        order.status === 'scheduled'
+      ) {
+        counts[order.status] += 1;
+      }
     }
     return counts;
   }, [orders]);
+
+  const unreadAvailableCount = useMemo(
+    () =>
+      orders.filter((order) => order.status === 'available' && order.availableUnread)
+        .length,
+    [orders],
+  );
 
   const unreadAcceptedCount = useMemo(
     () =>
@@ -167,9 +206,15 @@ export function OrderBoardView({
     [orders],
   );
 
+  const pausedReminderCount = tabCounts.paused + pausedRecurringRules.length;
+
   const displayedOrders = useMemo(() => {
     const filtered = orders.filter((order) => {
-      if (order.status !== activeStatus) return false;
+      if (activeStatus === 'closed') {
+        if (!CLOSED_STATUSES.includes(order.status)) return false;
+      } else if (order.status !== activeStatus) {
+        return false;
+      }
       if (filterPersonaId !== 'all' && order.personaId !== filterPersonaId) {
         return false;
       }
@@ -186,10 +231,10 @@ export function OrderBoardView({
     [displayedOrders, selectedOrderId],
   );
 
-  const activeMeta = ALL_STATUS_META[activeStatus];
+  const activeMeta = BOARD_TAB_META[activeStatus];
   const visibleTabs: BoardTabStatus[] = showFutureOrders
-    ? [...BOARD_STATUS_ORDER, 'scheduled']
-    : BOARD_STATUS_ORDER;
+    ? [...BOARD_TAB_ORDER, 'scheduled']
+    : BOARD_TAB_ORDER;
 
   function handleToggleFutureOrders() {
     setShowFutureOrders((prev) => {
@@ -203,8 +248,11 @@ export function OrderBoardView({
   }
 
   function handleToggleSelectOrder(order: Order) {
-    if (order.status === 'accepted' && order.acceptedUnread) {
-      onMarkAcceptedRead(order.id);
+    if (
+      (order.status === 'available' && order.availableUnread) ||
+      (order.status === 'accepted' && order.acceptedUnread)
+    ) {
+      onMarkOrderRead(order.id);
     }
     setSelectedOrderId((prev) => (prev === order.id ? null : order.id));
   }
@@ -229,7 +277,8 @@ export function OrderBoardView({
     const isFinalized =
       order.status === 'completed' ||
       order.status === 'failed' ||
-      order.status === 'expired';
+      order.status === 'expired' ||
+      order.status === 'cancelled';
 
     const bonusPreview =
       !isFinalized && order.bonusMode !== 'none'
@@ -243,7 +292,7 @@ export function OrderBoardView({
 
     const displayBonusLikes =
       order.status === 'completed'
-        ? order.awardedBonusLikes
+        ? order.awardedBonusLikes + order.seriesBonusLikes
         : !isFinalized && bonusPreview
           ? bonusPreview.bonusLikes
           : 0;
@@ -251,15 +300,17 @@ export function OrderBoardView({
     const hasSpecialFlags =
       (order.isTimed && order.autoAccept) ||
       order.releaseNextOnFailOrExpire ||
+      Boolean(order.recurringRuleId) ||
       Boolean(order.clonedFromOrderId);
 
     const isEditable =
       order.status === 'scheduled' ||
       order.status === 'available' ||
-      order.status === 'accepted';
+      order.status === 'accepted' ||
+      order.status === 'paused';
 
-    const secondTimeLabel =
-      order.status === 'scheduled' ? '預定釋出' : activeMeta.endTimeLabel;
+    const orderStatusMeta = ALL_STATUS_META[order.status];
+    const secondTimeLabel = orderStatusMeta.endTimeLabel;
 
     const secondTimeValue = isFinalized
       ? formatTaiwanDateTime(order.endedAt)
@@ -271,33 +322,36 @@ export function OrderBoardView({
           ? formatTaiwanDateTime(order.deadlineAt)
           : '無限時';
 
-    const isUnreadAccepted =
-      order.status === 'accepted' && order.acceptedUnread;
+    const isUnread =
+      (order.status === 'available' && order.availableUnread) ||
+      (order.status === 'accepted' && order.acceptedUnread);
 
     return (
       <article
         key={order.id}
         className={`order-card status-${order.status}${
-          isUnreadAccepted ? ' unread-accepted' : ''
+          isUnread ? ' unread-order' : ''
         }${inlineMobile ? ' inline-expanded' : ''}`}
         data-order-code={order.orderCode}
         title={
           inlineMobile
             ? '點擊卡片收合'
-            : isUnreadAccepted
+            : isUnread
               ? '點擊卡片標記為已讀'
               : undefined
         }
         onClick={
           inlineMobile
             ? () => setSelectedOrderId(null)
-            : isUnreadAccepted
-              ? () => onMarkAcceptedRead(order.id)
+            : isUnread
+              ? () => onMarkOrderRead(order.id)
               : undefined
         }
       >
-        {isUnreadAccepted && (
-          <span className="order-unread-triangle" aria-hidden="true" />
+        {isUnread && (
+          <span className="order-new-badge" aria-label="未讀新訂單">
+            NEW
+          </span>
         )}
         <div className="order-card-top">
           <div className="order-code-group">
@@ -311,13 +365,20 @@ export function OrderBoardView({
                 {orderType.name}
               </span>
             )}
+            {(CLOSED_STATUSES.includes(order.status) || order.status === 'paused') && (
+              <span className={`flag-tag closed-pill-${order.status}`}>
+                {orderStatusMeta.label}
+              </span>
+            )}
           </div>
           <div
             className="likes-split-badge"
             title={
-              displayBonusLikes > 0
-                ? `基礎 ${displayBaseLikes.toLocaleString()} + 獎勵 ${displayBonusLikes.toLocaleString()} 讚`
-                : `基礎 ${displayBaseLikes.toLocaleString()} 讚`
+              order.seriesBonusLikes > 0
+                ? `基礎 ${displayBaseLikes.toLocaleString()} + 訂單獎勵 ${order.awardedBonusLikes.toLocaleString()} + 系列完工獎勵 ${order.seriesBonusLikes.toLocaleString()} 讚`
+                : displayBonusLikes > 0
+                  ? `基礎 ${displayBaseLikes.toLocaleString()} + 獎勵 ${displayBonusLikes.toLocaleString()} 讚`
+                  : `基礎 ${displayBaseLikes.toLocaleString()} 讚`
             }
           >
             <span
@@ -405,6 +466,13 @@ export function OrderBoardView({
 
         {hasSpecialFlags && (
           <div className="order-flags">
+            {order.recurringRuleId && (
+              <span className="flag-tag">
+                <Repeat size={11} />
+                週期例行
+                {order.recurringOccurrenceDate ? ` (${order.recurringOccurrenceDate})` : ''}
+              </span>
+            )}
             {order.isTimed && order.autoAccept && (
               <span className="flag-tag auto">
                 <Zap size={11} />
@@ -412,7 +480,7 @@ export function OrderBoardView({
               </span>
             )}
             {order.releaseNextOnFailOrExpire && (
-              <span className="flag-tag">失敗／過期續放下一單</span>
+              <span className="flag-tag">失敗／取消／過期續放下一單</span>
             )}
             {order.clonedFromOrderId && (
               <span className="flag-tag">重發新單</span>
@@ -461,26 +529,60 @@ export function OrderBoardView({
               onClick={(e) => e.stopPropagation()}
             >
               {order.status === 'scheduled' && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={isBusy}
-                  onClick={() => onReleaseNow(order.id)}
-                >
-                  <Play size={13} />
-                  立即釋出
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={isBusy}
+                    onClick={() => onReleaseNow(order.id)}
+                  >
+                    <Play size={13} />
+                    立即釋出
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-action="cancel-order"
+                    disabled={isBusy}
+                    onClick={() => onCancel(order.id)}
+                  >
+                    <XCircle size={13} />
+                    取消訂單
+                  </button>
+                </>
               )}
 
               {order.status === 'available' && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  disabled={isBusy}
-                  onClick={() => onAccept(order.id)}
-                >
-                  承接訂單
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={isBusy}
+                    onClick={() => onAccept(order.id)}
+                  >
+                    承接訂單
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-action="pause-order"
+                    disabled={isBusy}
+                    onClick={() => onPause(order.id)}
+                  >
+                    <Pause size={13} />
+                    暫停
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-action="cancel-order"
+                    disabled={isBusy}
+                    onClick={() => onCancel(order.id)}
+                  >
+                    <XCircle size={13} />
+                    取消訂單
+                  </button>
+                </>
               )}
 
               {order.status === 'accepted' && (
@@ -505,12 +607,56 @@ export function OrderBoardView({
                   </button>
                   <button
                     type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-action="pause-order"
+                    disabled={isBusy}
+                    onClick={() => onPause(order.id)}
+                  >
+                    <Pause size={13} />
+                    暫停
+                  </button>
+                  <button
+                    type="button"
                     className="btn btn-danger btn-sm"
                     disabled={isBusy}
                     onClick={() => onFail(order.id)}
                   >
                     <XCircle size={14} />
                     宣告失敗
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-action="cancel-order"
+                    disabled={isBusy}
+                    onClick={() => onCancel(order.id)}
+                  >
+                    取消訂單
+                  </button>
+                </>
+              )}
+
+              {order.status === 'paused' && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-success btn-sm"
+                    data-action="resume-order"
+                    disabled={isBusy}
+                    onClick={() => onResume(order.id)}
+                  >
+                    <Play size={13} />
+                    恢復至待承接
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    data-action="cancel-order"
+                    disabled={isBusy}
+                    onClick={() => onCancel(order.id)}
+                  >
+                    <XCircle size={13} />
+                    取消訂單
                   </button>
                 </>
               )}
@@ -528,6 +674,19 @@ export function OrderBoardView({
                 </button>
               )}
 
+              {(order.status === 'failed' || order.status === 'cancelled') && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  data-action="restore-order"
+                  disabled={isBusy}
+                  onClick={() => onRestore(order.id)}
+                >
+                  <RotateCcw size={14} />
+                  {order.status === 'failed' ? '退回已承接' : '恢復至待承接'}
+                </button>
+              )}
+
               {isEditable && (
                 <button
                   type="button"
@@ -540,7 +699,7 @@ export function OrderBoardView({
                 </button>
               )}
 
-              {(order.status === 'failed' || order.status === 'expired') && (
+              {CLOSED_STATUSES.includes(order.status) && (
                 <button
                   type="button"
                   className="btn btn-amber btn-sm"
@@ -587,7 +746,7 @@ export function OrderBoardView({
           >
             {showFutureOrders ? <Eye size={15} /> : <EyeOff size={15} />}
             <span>顯示未來訂單</span>
-            <span className="tab-count">{statusCounts.scheduled}</span>
+            <span className="tab-count">{tabCounts.scheduled}</span>
           </button>
           <button
             type="button"
@@ -602,7 +761,7 @@ export function OrderBoardView({
           <button
             type="button"
             id="btn-new-series-order"
-            className="btn btn-ghost"
+            className="btn btn-primary"
             onClick={onOpenNewSeries}
           >
             <Layers size={15} />
@@ -622,10 +781,11 @@ export function OrderBoardView({
       {/* Status Tabs (5 Core + Conditional Scheduled Tab) */}
       <div className="status-tabs" role="tablist" aria-label="訂單狀態分類">
         {visibleTabs.map((statusKey) => {
-          const meta =
-            statusKey === 'scheduled'
-              ? ALL_STATUS_META.scheduled
-              : STATUS_META[statusKey];
+          const meta = BOARD_TAB_META[statusKey];
+          const tabCount =
+            statusKey === 'paused'
+              ? tabCounts.paused + pausedRecurringRules.length
+              : tabCounts[statusKey];
           return (
             <button
               key={statusKey}
@@ -640,14 +800,32 @@ export function OrderBoardView({
               }}
             >
               <span>{meta.label}</span>
-              <span className="tab-count">{statusCounts[statusKey]}</span>
+              <span className="tab-count">{tabCount}</span>
+              {statusKey === 'available' && unreadAvailableCount > 0 && (
+                <span
+                  id="tab-available-unread-badge"
+                  className="unread-dot-badge"
+                  aria-label={`待承接未讀新訂單 ${unreadAvailableCount} 筆`}
+                >
+                  {unreadAvailableCount}
+                </span>
+              )}
               {statusKey === 'accepted' && unreadAcceptedCount > 0 && (
                 <span
                   id="tab-accepted-unread-badge"
                   className="unread-dot-badge"
-                  aria-label={`未讀新訂單 ${unreadAcceptedCount} 筆`}
+                  aria-label={`已承接未讀新訂單 ${unreadAcceptedCount} 筆`}
                 >
                   {unreadAcceptedCount}
+                </span>
+              )}
+              {statusKey === 'paused' && pausedReminderCount > 0 && (
+                <span
+                  id="tab-paused-reminder-badge"
+                  className="unread-dot-badge"
+                  aria-label={`尚有已暫停項目 ${pausedReminderCount} 筆待恢復`}
+                >
+                  {pausedReminderCount}
                 </span>
               )}
             </button>
@@ -741,6 +919,51 @@ export function OrderBoardView({
         </div>
       </div>
 
+      {/* Paused Recurring Rules Quick Resume Panel */}
+      {activeStatus === 'paused' && pausedRecurringRules.length > 0 && (
+        <div className="panel paused-rules-panel" id="paused-recurring-panel">
+          <div className="paused-rules-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Repeat size={16} style={{ color: 'var(--accent-amber)' }} />
+              <strong>已暫停的週期排程（{pausedRecurringRules.length} 項）</strong>
+            </div>
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              恢復啟用後紅點提醒才會消除
+            </span>
+          </div>
+          <div className="paused-rules-list">
+            {pausedRecurringRules.map((rule) => {
+              const p = personaById.get(rule.personaId);
+              return (
+                <div
+                  key={rule.id}
+                  className="paused-rule-row"
+                  data-paused-rule-id={rule.id}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14 }}>{rule.title}</div>
+                    <div className="mono" style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      {p?.name ?? '未知分身'} · {formatRecurrenceSummary(rule)}
+                    </div>
+                  </div>
+                  {onToggleRecurringRuleActive && (
+                    <button
+                      type="button"
+                      className="btn btn-success btn-sm"
+                      data-action="resume-paused-rule"
+                      onClick={() => onToggleRecurringRuleActive(rule.id, true)}
+                    >
+                      <Play size={13} />
+                      恢復啟用
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Orders Grid */}
       {displayedOrders.length === 0 ? (
         isEmptyWorkspace && activeStatus === 'available' && onBootstrapStarter ? (
@@ -781,7 +1004,7 @@ export function OrderBoardView({
               )}
             </div>
           </div>
-        ) : (
+        ) : activeStatus === 'paused' && pausedRecurringRules.length > 0 ? null : (
           <div className="empty-state">
             <p style={{ margin: '0 0 12px', fontSize: 16 }}>
               「{activeMeta.label}」目前沒有符合條件的訂單。
@@ -804,16 +1027,19 @@ export function OrderBoardView({
             {displayedOrders.map((order) => {
               const orderType = typeById.get(order.orderTypeId);
               const isSelected = selectedOrder?.id === order.id;
-              const isUnreadAccepted =
-                order.status === 'accepted' && order.acceptedUnread;
+              const isUnread =
+                (order.status === 'available' && order.availableUnread) ||
+                (order.status === 'accepted' && order.acceptedUnread);
+              const closedBandClass =
+                activeStatus === 'closed' ? ` closed-band-${order.status}` : '';
 
               return (
                 <div key={order.id} className="order-list-slot" role="listitem">
                   <button
                     type="button"
-                    className={`order-compact-row status-${order.status}${
+                    className={`order-compact-row status-${order.status}${closedBandClass}${
                       isSelected ? ' selected' : ''
-                    }${isUnreadAccepted ? ' unread-accepted' : ''}`}
+                    }${isUnread ? ' unread-order' : ''}`}
                     data-order-code={order.orderCode}
                     aria-expanded={isSelected}
                     title={
@@ -823,8 +1049,10 @@ export function OrderBoardView({
                     }
                     onClick={() => handleToggleSelectOrder(order)}
                   >
-                    {isUnreadAccepted && (
-                      <span className="order-unread-triangle" aria-hidden="true" />
+                    {isUnread && (
+                      <span className="order-new-badge" aria-label="未讀新訂單">
+                        NEW
+                      </span>
                     )}
                     <span
                       className="compact-type-dot"
@@ -834,6 +1062,12 @@ export function OrderBoardView({
                       title={orderType?.name ?? '未分類'}
                     />
                     <span className="compact-order-title">{order.title}</span>
+                    {(order.seriesId || order.recurringRuleId) && (
+                      <span className="compact-origin-icons" aria-hidden="true">
+                        {order.seriesId && <Layers size={13} />}
+                        {order.recurringRuleId && <Repeat size={13} />}
+                      </span>
+                    )}
                     <span className="compact-timer-slot" aria-hidden={!order.isTimed}>
                       {order.isTimed && (
                         <Timer

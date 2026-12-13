@@ -1,4 +1,12 @@
-import type { ActiveBoardStatus, BonusMode, OrderStatus } from '../types/domain';
+import type {
+  ActiveBoardStatus,
+  BonusMode,
+  BoardTabStatus,
+  OrderStatus,
+  RecurrenceType,
+} from '../types/domain';
+
+export const MAX_SERIES_STEPS = 20;
 
 export const DIFFICULTY_LIKES: Record<number, number> = {
   1: 5,
@@ -91,6 +99,13 @@ export const STATUS_META: Record<ActiveBoardStatus, StatusMetaInfo> = {
     description: '目前正在進行處理中的任務',
     endTimeLabel: '截止時限',
   },
+  paused: {
+    status: 'paused',
+    label: '已暫停',
+    hudCode: 'PAUSED',
+    description: '暫時擱置的任務或週期排程（恢復後才會消除紅點提醒）',
+    endTimeLabel: '截止時限',
+  },
   completed: {
     status: 'completed',
     label: '已結案',
@@ -105,6 +120,13 @@ export const STATUS_META: Record<ActiveBoardStatus, StatusMetaInfo> = {
     description: '承接後逾時或手動宣告失敗的訂單',
     endTimeLabel: '失敗時間',
   },
+  cancelled: {
+    status: 'cancelled',
+    label: '已取消',
+    hudCode: 'CANCELLED',
+    description: '中途放棄或主動取消的訂單',
+    endTimeLabel: '取消時間',
+  },
   expired: {
     status: 'expired',
     label: '過期',
@@ -114,16 +136,48 @@ export const STATUS_META: Record<ActiveBoardStatus, StatusMetaInfo> = {
   },
 };
 
+export const CLOSED_TAB_META = {
+  status: 'closed' as BoardTabStatus,
+  label: '失敗／取消／過期',
+  hudCode: 'CLOSED ARCHIVE',
+  description: '已結束或異常關閉的訂單紀錄（底色：紅＝失敗、灰＝已取消、黃＝過期）',
+  endTimeLabel: '結束時間',
+};
+
+export const BOARD_TAB_META: Record<
+  BoardTabStatus,
+  Omit<StatusMetaInfo, 'status'> & { status: BoardTabStatus }
+> = {
+  available: { ...STATUS_META.available, status: 'available' },
+  accepted: { ...STATUS_META.accepted, status: 'accepted' },
+  completed: { ...STATUS_META.completed, status: 'completed' },
+  closed: CLOSED_TAB_META,
+  paused: { ...STATUS_META.paused, status: 'paused' },
+  scheduled: { ...SCHEDULED_STATUS_META, status: 'scheduled' },
+};
+
 export const ALL_STATUS_META: Record<OrderStatus, StatusMetaInfo> = {
   scheduled: SCHEDULED_STATUS_META,
   ...STATUS_META,
 };
 
-export const BOARD_STATUS_ORDER: ActiveBoardStatus[] = [
+export const CLOSED_STATUSES: OrderStatus[] = ['failed', 'cancelled', 'expired'];
+
+export const BOARD_TAB_ORDER: BoardTabStatus[] = [
   'available',
   'accepted',
   'completed',
+  'closed',
+  'paused',
+];
+
+export const BOARD_STATUS_ORDER: ActiveBoardStatus[] = [
+  'available',
+  'accepted',
+  'paused',
+  'completed',
   'failed',
+  'cancelled',
   'expired',
 ];
 
@@ -132,3 +186,14 @@ export const BONUS_MODE_LABELS: Record<BonusMode, string> = {
   early_per_day: '提早完成加碼（限時）',
   decay_from_release: '釋出起算遞減',
 };
+
+export const RECURRENCE_TYPE_LABELS: Record<RecurrenceType, string> = {
+  daily: '每天 / 隔 X 天',
+  weekly: '每週 / 隔 X 週（可選多天）',
+  monthly_days: '每月 / 隔 X 月（含多日＆月底）',
+  yearly_dates: '每年 / 隔 X 年（可選多日）',
+  specific_dates: '指定複數日期',
+  after_completion_days: '完成後隔 X 天重開',
+};
+
+export const WEEKDAY_LABELS = ['日', '一', '二', '三', '四', '五', '六'];

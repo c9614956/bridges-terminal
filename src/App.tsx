@@ -2,11 +2,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import { ThumbsUp } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
+import { ConfirmDialogModal } from './components/ConfirmDialogModal';
 import { CreateOrderModal } from './components/CreateOrderModal';
 import { CreateSeriesModal } from './components/CreateSeriesModal';
 import { LikesLedgerView } from './components/LikesLedgerView';
 import { OrderBoardView } from './components/OrderBoardView';
 import { PersonasView } from './components/PersonasView';
+import { RecurringRuleModal } from './components/RecurringRuleModal';
+import { RecurringRulesView } from './components/RecurringRulesView';
 import { SeriesDetailModal } from './components/SeriesDetailModal';
 import { SettingsView } from './components/SettingsView';
 import { SettlementModal } from './components/SettlementModal';
@@ -30,18 +33,29 @@ import type {
   AppView,
   AttachmentInput,
   CreateOrderInput,
+  CreateRecurringRuleInput,
   CreateSeriesInput,
   CreateSeriesStepInput,
   Order,
   OrderAttachment,
   OrderSeries,
+  RecurringRule,
   SettlementPayload,
   TerminalSnapshot,
   UpdateOrderInput,
+  UpdateRecurringRuleInput,
 } from './types/domain';
 
 interface ToastState {
   message: string;
+}
+
+interface ConfirmDialogState {
+  title: string;
+  description: string;
+  confirmLabel: string;
+  tone: 'danger' | 'success' | 'warning';
+  action: () => Promise<void>;
 }
 
 const EMPTY_SNAPSHOT: TerminalSnapshot = {
@@ -49,6 +63,7 @@ const EMPTY_SNAPSHOT: TerminalSnapshot = {
   personas: [],
   orderTypes: [],
   series: [],
+  recurringRules: [],
   orders: [],
   attachments: [],
   ledger: [],
@@ -70,10 +85,18 @@ export function App() {
   const [clonedSourceCode, setClonedSourceCode] = useState<string | null>(null);
   const [createSeriesModalOpen, setCreateSeriesModalOpen] = useState(false);
   const [activeSeriesId, setActiveSeriesId] = useState<string | null>(null);
+  const [recurringModalOpen, setRecurringModalOpen] = useState(false);
+  const [editingRecurringRule, setEditingRecurringRule] =
+    useState<RecurringRule | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(
+    null,
+  );
+  const [confirmBusy, setConfirmBusy] = useState(false);
   const [settlement, setSettlement] = useState<SettlementPayload | null>(null);
   const [soundMuted, setSoundMuted] = useState(() => isSoundMuted());
 
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [busyRuleId, setBusyRuleId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
   useEffect(() => {
@@ -147,14 +170,19 @@ export function App() {
     };
   }, [authReady, service]);
 
-  // Automatic 30-second overdue reconciliation tick
+  // Automatic 30-second recurring generation + overdue reconciliation tick
   useEffect(() => {
     if (!service) return;
     const timer = window.setInterval(async () => {
       try {
-        const res = await service.reconcileAllOverdue();
-        if (res.changedIds.length > 0) {
-          setSnapshot((prev) => ({ ...prev, orders: res.orders }));
+        const res = await service.syncRecurringAndOverdue();
+        if (res.createdOrderIds.length > 0 || res.changedOrderIds.length > 0) {
+          setSnapshot((prev) => ({
+            ...prev,
+            orders: res.orders,
+            attachments: res.attachments,
+            recurringRules: res.recurringRules,
+          }));
         }
       } catch {
         // Ignore transient interval poll errors
@@ -180,12 +208,19 @@ export function App() {
     [snapshot.orders],
   );
 
-  const unreadAcceptedCount = useMemo(
+  const unreadBoardCount = useMemo(
     () =>
       snapshot.orders.filter(
-        (o) => o.status === 'accepted' && o.acceptedUnread,
+        (o) =>
+          (o.status === 'available' && o.availableUnread) ||
+          (o.status === 'accepted' && o.acceptedUnread),
       ).length,
     [snapshot.orders],
+  );
+
+  const pausedRecurringCount = useMemo(
+    () => snapshot.recurringRules.filter((r) => !r.isActive).length,
+    [snapshot.recurringRules],
   );
 
   const attachmentsByOrderId = useMemo(() => {
@@ -309,18 +344,20 @@ export function App() {
     }
   }
 
-  async function handleMarkAcceptedRead(orderId: string) {
+  async function handleMarkOrderRead(orderId: string) {
     if (!service) return;
     const target = snapshot.orders.find((o) => o.id === orderId);
-    if (!target || !target.acceptedUnread) return;
+    if (!target || (!target.availableUnread && !target.acceptedUnread)) return;
     setSnapshot((prev) => ({
       ...prev,
       orders: prev.orders.map((o) =>
-        o.id === orderId ? { ...o, acceptedUnread: false } : o,
+        o.id === orderId
+          ? { ...o, availableUnread: false, acceptedUnread: false }
+          : o,
       ),
     }));
     try {
-      const updated = await service.markAcceptedOrderRead(orderId);
+      const updated = await service.markOrderRead(orderId);
       setSnapshot((prev) => ({
         ...prev,
         orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
@@ -389,7 +426,7 @@ export function App() {
     }
   }
 
-  async function handleFailOrder(orderId: string) {
+  async function executeFailOrder(orderId: string) {
     if (!service) return;
     setBusyOrderId(orderId);
     try {
@@ -409,19 +446,39 @@ export function App() {
         const codes = unlockedOrders.map((u) => u.orderCode).join('、');
         showToast(`${updated.orderCode} 已宣告失敗；已自動釋出系列下一單 ${codes}`);
       } else {
-        showToast(`${updated.orderCode} 已記錄為失敗訂單`);
+        showToast(`${updated.orderCode} 已記錄為失敗訂單（可隨時在結束歸檔區退回）`);
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '宣告失敗操作失敗');
     } finally {
       setBusyOrderId(null);
     }
   }
 
-  async function handleCompleteOrder(orderId: string) {
+  function requestFailOrder(orderId: string) {
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) return;
+    setConfirmDialog({
+      title: '確認宣告失敗',
+      description: `確定要將 ${target.orderCode}「${target.title}」手動宣告為失敗嗎？\n訂單將移至「失敗／取消／過期」分類，後續若未超過截止時間仍可退回「已承接」。`,
+      confirmLabel: '確認宣告失敗',
+      tone: 'danger',
+      action: () => executeFailOrder(orderId),
+    });
+  }
+
+  async function executeCompleteOrder(orderId: string) {
     if (!service) return;
     setBusyOrderId(orderId);
     try {
-      const { order, ledgerEntry, bonusSummary, unlockedOrders } =
-        await service.completeOrder(orderId);
+      const {
+        order,
+        ledgerEntry,
+        bonusSummary,
+        seriesBonusResult,
+        unlockedOrders,
+        updatedRecurringRule,
+      } = await service.completeOrder(orderId);
       const persona = snapshot.personas.find((p) => p.id === order.personaId);
       const unit = persona
         ? snapshot.units.find((u) => u.id === persona.unitId)
@@ -438,6 +495,11 @@ export function App() {
         ...prev,
         orders: prev.orders.map((o) => patchMap.get(o.id) ?? o),
         ledger: [ledgerEntry, ...prev.ledger],
+        recurringRules: updatedRecurringRule
+          ? prev.recurringRules.map((r) =>
+              r.id === updatedRecurringRule.id ? updatedRecurringRule : r,
+            )
+          : prev.recurringRules,
       }));
 
       setSettlement({
@@ -447,35 +509,303 @@ export function App() {
         personaTitle: persona?.title || undefined,
         personaAvatarUrl: persona?.avatarUrl ?? null,
         baseLikes: ledgerEntry.baseLikes,
+        orderBonusLikes: order.awardedBonusLikes,
+        seriesBonusLikes: ledgerEntry.seriesBonusLikes,
         bonusLikes: ledgerEntry.bonusLikes,
         totalLikes: ledgerEntry.totalLikes,
         bonusSummary,
+        seriesBonusRatio: seriesBonusResult?.weightedRatio,
+        seriesBonusSummary: seriesBonusResult?.summary,
         previousTotalLikes,
         newTotalLikes,
         unlockedOrders,
       });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '交付結案失敗');
     } finally {
       setBusyOrderId(null);
     }
+  }
+
+  function requestCompleteOrder(orderId: string) {
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) return;
+    setConfirmDialog({
+      title: '確認交付結案',
+      description: `確定要將 ${target.orderCode}「${target.title}」交付結案並進行領讚結算嗎？`,
+      confirmLabel: '確認交付結案',
+      tone: 'success',
+      action: () => executeCompleteOrder(orderId),
+    });
+  }
+
+  async function handlePauseOrder(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const updated = await service.pauseOrder(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
+      }));
+      showToast(`${updated.orderCode} 已移至「已暫停」（恢復前紅點提醒將持續顯示）`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '暫停訂單失敗');
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  async function handleResumeOrder(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const updated = await service.resumeOrder(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => (o.id === orderId ? updated : o)),
+      }));
+      showToast(`${updated.orderCode} 已恢復並回到「待承接」`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '恢復訂單失敗');
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  async function executeCancelOrder(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const { order: cancelled, unlockedOrders } = await service.cancelOrder(orderId);
+      const patchMap = new Map<string, Order>([
+        [cancelled.id, cancelled],
+        ...unlockedOrders.map((u): [string, Order] => [u.id, u]),
+      ]);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => patchMap.get(o.id) ?? o),
+      }));
+      if (unlockedOrders.some((u) => u.status === 'accepted')) {
+        playAcceptSound();
+      }
+      showToast(`${cancelled.orderCode} 已取消並歸檔`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '取消訂單失敗');
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  function requestCancelOrder(orderId: string) {
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) return;
+    setConfirmDialog({
+      title: '確認取消訂單',
+      description: `確定要取消 ${target.orderCode}「${target.title}」嗎？\n取消後會移入「失敗／取消／過期」分類，若尚未過期亦可恢復至待承接。`,
+      confirmLabel: '確認取消訂單',
+      tone: 'warning',
+      action: () => executeCancelOrder(orderId),
+    });
+  }
+
+  async function handleRestoreOrder(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const restored = await service.restoreOrder(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: prev.orders.map((o) => (o.id === orderId ? restored : o)),
+      }));
+      if (restored.status === 'accepted') {
+        playAcceptSound();
+        showToast(`${restored.orderCode} 已退回「已承接」`);
+      } else {
+        showToast(`${restored.orderCode} 已恢復至「待承接」`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '恢復訂單失敗');
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  async function handleDeleteOrder(orderId: string) {
+    if (!service) return;
+    const { deletedOrderId, deletedSeriesId, updatedOrders } =
+      await service.deleteOrder(orderId);
+    setSnapshot((prev) => ({
+      ...prev,
+      orders: updatedOrders,
+      series: deletedSeriesId
+        ? prev.series.filter((s) => s.id !== deletedSeriesId)
+        : prev.series,
+      attachments: prev.attachments.filter((a) => a.orderId !== deletedOrderId),
+      ledger: prev.ledger.filter((l) => l.orderId !== deletedOrderId),
+    }));
+    if (deletedSeriesId && activeSeriesId === deletedSeriesId) {
+      setActiveSeriesId(null);
+    }
+    showToast('已永久刪除訂單');
   }
 
   async function handleReopenOrder(orderId: string) {
     if (!service) return;
     setBusyOrderId(orderId);
     try {
-      const reopened = await service.reopenOrder(orderId);
+      const { order: reopened, clawedBackOrder, updatedLedgerEntry } =
+        await service.reopenOrder(orderId);
       setSnapshot((prev) => ({
         ...prev,
-        orders: prev.orders.map((o) => (o.id === orderId ? reopened : o)),
-        ledger: prev.ledger.filter((entry) => entry.orderId !== orderId),
+        orders: prev.orders.map((o) => {
+          if (o.id === orderId) return reopened;
+          if (clawedBackOrder && o.id === clawedBackOrder.id) return clawedBackOrder;
+          return o;
+        }),
+        ledger: prev.ledger
+          .filter((entry) => entry.orderId !== orderId)
+          .map((entry) =>
+            updatedLedgerEntry && entry.orderId === updatedLedgerEntry.orderId
+              ? updatedLedgerEntry
+              : entry,
+          ),
       }));
       playAcceptSound();
-      showToast(`${reopened.orderCode} 已退回「已承接」，並已撤回該筆結算讚數`);
+      showToast(
+        clawedBackOrder
+          ? `${reopened.orderCode} 已退回「已承接」，並同步收回該系列完工獎勵讚數`
+          : `${reopened.orderCode} 已退回「已承接」，並已撤回該筆結算讚數`,
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : '退回已承接失敗');
     } finally {
       setBusyOrderId(null);
     }
+  }
+
+  async function handleCreateRecurringRule(input: CreateRecurringRuleInput) {
+    if (!service) return;
+    const { rule, spawnedOrders, spawnedAttachments } =
+      await service.createRecurringRule(input);
+    setSnapshot((prev) => ({
+      ...prev,
+      recurringRules: [rule, ...prev.recurringRules],
+      orders: [...spawnedOrders, ...prev.orders],
+      attachments: [...prev.attachments, ...spawnedAttachments],
+    }));
+    if (spawnedOrders.some((o) => o.status === 'accepted')) {
+      playAcceptSound();
+    }
+    showToast(
+      spawnedOrders.length > 0
+        ? `已建立週期規則「${rule.title}」並立即產生 ${spawnedOrders.length} 張訂單`
+        : `已建立週期規則「${rule.title}」`,
+    );
+  }
+
+  async function handleUpdateRecurringRule(
+    ruleId: string,
+    input: UpdateRecurringRuleInput,
+  ) {
+    if (!service) return;
+    const updated = await service.updateRecurringRule(ruleId, input);
+    setSnapshot((prev) => ({
+      ...prev,
+      recurringRules: prev.recurringRules.map((r) =>
+        r.id === ruleId ? updated : r,
+      ),
+    }));
+    showToast(`已更新週期規則「${updated.title}」（不影響已開立舊單）`);
+  }
+
+  async function handleToggleRecurringRuleActive(
+    ruleId: string,
+    nextActive: boolean,
+  ) {
+    if (!service) return;
+    setBusyRuleId(ruleId);
+    try {
+      const { rule, spawnedOrders, spawnedAttachments } =
+        await service.toggleRecurringRuleActive(ruleId, nextActive);
+      setSnapshot((prev) => ({
+        ...prev,
+        recurringRules: prev.recurringRules.map((r) =>
+          r.id === ruleId ? rule : r,
+        ),
+        orders: [...spawnedOrders, ...prev.orders],
+        attachments: [...prev.attachments, ...spawnedAttachments],
+      }));
+      if (spawnedOrders.some((o) => o.status === 'accepted')) {
+        playAcceptSound();
+      }
+      showToast(
+        nextActive
+          ? spawnedOrders.length > 0
+            ? `已恢復「${rule.title}」並補開 ${spawnedOrders.length} 期訂單`
+            : `已恢復啟用「${rule.title}」`
+          : `已暫停「${rule.title}」（已暫停頁面將持續顯示紅點提醒）`,
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '切換週期狀態失敗');
+    } finally {
+      setBusyRuleId(null);
+    }
+  }
+
+  async function handleTriggerRecurringRuleNow(ruleId: string) {
+    if (!service) return;
+    setBusyRuleId(ruleId);
+    try {
+      const { rule, order, attachments } =
+        await service.triggerRecurringRuleNow(ruleId);
+      setSnapshot((prev) => ({
+        ...prev,
+        recurringRules: prev.recurringRules.map((r) =>
+          r.id === ruleId ? rule : r,
+        ),
+        orders: [order, ...prev.orders],
+        attachments: [...prev.attachments, ...attachments],
+      }));
+      if (order.status === 'accepted') {
+        playAcceptSound();
+      }
+      showToast(`已手動補開一期 ${order.orderCode}（${order.title}）`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '手動補開失敗');
+    } finally {
+      setBusyRuleId(null);
+    }
+  }
+
+  async function executeDeleteRecurringRule(ruleId: string) {
+    if (!service) return;
+    setBusyRuleId(ruleId);
+    try {
+      await service.deleteRecurringRule(ruleId);
+      setSnapshot((prev) => ({
+        ...prev,
+        recurringRules: prev.recurringRules.filter((r) => r.id !== ruleId),
+        orders: prev.orders.map((o) =>
+          o.recurringRuleId === ruleId ? { ...o, recurringRuleId: null } : o,
+        ),
+      }));
+      showToast('已刪除週期排程規則（歷史訂單已保留）');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '刪除週期規則失敗');
+    } finally {
+      setBusyRuleId(null);
+    }
+  }
+
+  function requestDeleteRecurringRule(rule: RecurringRule) {
+    setConfirmDialog({
+      title: '確認刪除週期規則',
+      description: `確定要刪除週期規則「${rule.title}」嗎？\n刪除後不會再自動派單，但先前已經產生的訂單紀錄會完整保留。`,
+      confirmLabel: '確認刪除規則',
+      tone: 'danger',
+      action: () => executeDeleteRecurringRule(rule.id),
+    });
   }
 
   async function handleCreateSeries(input: CreateSeriesInput) {
@@ -495,7 +825,12 @@ export function App() {
 
   async function handleUpdateSeries(
     seriesId: string,
-    input: { title: string; description: string },
+    input: {
+      title: string;
+      description: string;
+      completionBonusBase?: number;
+      completionBonusScaled?: number;
+    },
   ) {
     if (!service) return;
     const updated = await service.updateSeries(seriesId, input);
@@ -768,7 +1103,8 @@ export function App() {
         onOpenNewOrder={() => openFreshOrderModal()}
         onOpenNewSeries={() => setCreateSeriesModalOpen(true)}
         totalLikes={totals.total}
-        unreadAcceptedCount={unreadAcceptedCount}
+        unreadBoardCount={unreadBoardCount}
+        pausedRecurringCount={pausedRecurringCount}
         baseLikes={totals.base}
         bonusLikes={totals.bonus}
         mode={service?.mode ?? 'local'}
@@ -795,6 +1131,7 @@ export function App() {
                 units={snapshot.units}
                 orderTypes={snapshot.orderTypes}
                 series={snapshot.series}
+                recurringRules={snapshot.recurringRules}
                 attachments={snapshot.attachments}
                 busyOrderId={busyOrderId}
                 isEmptyWorkspace={isEmptyWorkspace}
@@ -805,16 +1142,43 @@ export function App() {
                 onDeleteOrderType={handleDeleteOrderType}
                 onAccept={handleAcceptOrder}
                 onReturn={handleReturnOrder}
-                onFail={handleFailOrder}
-                onComplete={handleCompleteOrder}
+                onFail={requestFailOrder}
+                onComplete={requestCompleteOrder}
                 onReopen={handleReopenOrder}
-                onMarkAcceptedRead={handleMarkAcceptedRead}
+                onPause={handlePauseOrder}
+                onResume={handleResumeOrder}
+                onCancel={requestCancelOrder}
+                onRestore={handleRestoreOrder}
+                onToggleRecurringRuleActive={handleToggleRecurringRuleActive}
+                onMarkOrderRead={handleMarkOrderRead}
                 onReleaseNow={handleReleaseOrderNow}
                 onEditOrder={openEditOrderModal}
                 onCloneOrder={openCloneOrderModal}
                 onOpenNewOrder={() => openFreshOrderModal()}
                 onOpenNewSeries={() => setCreateSeriesModalOpen(true)}
                 onOpenSeriesDetail={(sid) => setActiveSeriesId(sid)}
+              />
+            )}
+
+            {activeView === 'recurring' && (
+              <RecurringRulesView
+                rules={snapshot.recurringRules}
+                personas={snapshot.personas}
+                units={snapshot.units}
+                orderTypes={snapshot.orderTypes}
+                orders={snapshot.orders}
+                busyRuleId={busyRuleId}
+                onCreateRule={() => {
+                  setEditingRecurringRule(null);
+                  setRecurringModalOpen(true);
+                }}
+                onEditRule={(rule) => {
+                  setEditingRecurringRule(rule);
+                  setRecurringModalOpen(true);
+                }}
+                onToggleActive={handleToggleRecurringRuleActive}
+                onTriggerNow={handleTriggerRecurringRuleNow}
+                onRequestDeleteRule={requestDeleteRecurringRule}
               />
             )}
 
@@ -881,7 +1245,7 @@ export function App() {
           onDeleteStep={handleDeleteSeriesStep}
           onReleaseNow={handleReleaseOrderNow}
           onAccept={handleAcceptOrder}
-          onComplete={handleCompleteOrder}
+          onComplete={requestCompleteOrder}
           onReopen={handleReopenOrder}
           onEditOrder={openEditOrderModal}
         />
@@ -907,6 +1271,7 @@ export function App() {
           }}
           onSubmit={handleCreateOrder}
           onUpdate={handleUpdateOrder}
+          onDelete={handleDeleteOrder}
           onAppendSeriesStep={handleAppendSeriesStep}
           onUploadAttachment={handleUploadOrderAttachment}
           onDeleteAttachmentFile={handleDeleteOrderAttachmentFile}
@@ -932,6 +1297,48 @@ export function App() {
           onDeleteOrderType={handleDeleteOrderType}
           onUploadAttachment={handleUploadOrderAttachment}
           onDeleteAttachmentFile={handleDeleteOrderAttachmentFile}
+        />
+      )}
+
+      {recurringModalOpen && (
+        <RecurringRuleModal
+          personas={snapshot.personas}
+          units={snapshot.units}
+          orderTypes={snapshot.orderTypes}
+          editingRule={editingRecurringRule}
+          onClose={() => {
+            setRecurringModalOpen(false);
+            setEditingRecurringRule(null);
+          }}
+          onSubmit={handleCreateRecurringRule}
+          onUpdate={handleUpdateRecurringRule}
+          onUploadAttachment={handleUploadOrderAttachment}
+          onDeleteAttachmentFile={handleDeleteOrderAttachmentFile}
+          onCreateOrderType={handleCreateOrderType}
+          onUpdateOrderType={handleUpdateOrderType}
+          onDeleteOrderType={handleDeleteOrderType}
+        />
+      )}
+
+      {confirmDialog && (
+        <ConfirmDialogModal
+          title={confirmDialog.title}
+          description={confirmDialog.description}
+          confirmLabel={confirmDialog.confirmLabel}
+          tone={confirmDialog.tone}
+          busy={confirmBusy}
+          onCancel={() => {
+            if (!confirmBusy) setConfirmDialog(null);
+          }}
+          onConfirm={async () => {
+            setConfirmBusy(true);
+            try {
+              await confirmDialog.action();
+              setConfirmDialog(null);
+            } finally {
+              setConfirmBusy(false);
+            }
+          }}
         />
       )}
 

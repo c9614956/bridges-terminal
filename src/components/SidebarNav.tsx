@@ -4,6 +4,7 @@ import {
   ClipboardList,
   Layers,
   Plus,
+  Repeat,
   Settings,
   ThumbsUp,
   Users,
@@ -19,7 +20,8 @@ interface SidebarNavProps {
   onOpenNewOrder: () => void;
   onOpenNewSeries: () => void;
   totalLikes: number;
-  unreadAcceptedCount?: number;
+  unreadBoardCount?: number;
+  pausedRecurringCount?: number;
   baseLikes: number;
   bonusLikes: number;
   mode: DataMode;
@@ -34,7 +36,8 @@ export function SidebarNav({
   onOpenNewOrder,
   onOpenNewSeries,
   totalLikes,
-  unreadAcceptedCount = 0,
+  unreadBoardCount = 0,
+  pausedRecurringCount = 0,
   baseLikes,
   bonusLikes,
   mode,
@@ -66,6 +69,13 @@ export function SidebarNav({
       shortLabel: '任務',
       icon: ClipboardList,
       badge: activeAcceptedCount,
+    },
+    {
+      id: 'recurring',
+      domId: 'nav-recurring',
+      label: '週期排程',
+      shortLabel: '週期',
+      icon: Repeat,
     },
     {
       id: 'personas',
@@ -156,11 +166,11 @@ export function SidebarNav({
         <button
           type="button"
           id="sidebar-btn-new-series"
-          className="btn btn-ghost btn-sm btn-full"
+          className="btn btn-primary btn-full"
           style={{ marginTop: -2 }}
           onClick={onOpenNewSeries}
         >
-          <Layers size={15} />
+          <Layers size={16} />
           開立系列訂單
         </button>
 
@@ -177,12 +187,20 @@ export function SidebarNav({
               >
                 <Icon size={18} />
                 <span style={{ flex: 1 }}>{item.label}</span>
-                {item.id === 'board' && unreadAcceptedCount > 0 && (
+                {item.id === 'board' && unreadBoardCount > 0 && (
                   <span
                     className="unread-dot-badge"
-                    aria-label={`未讀新承接訂單 ${unreadAcceptedCount} 筆`}
+                    aria-label={`未讀新訂單 ${unreadBoardCount} 筆`}
                   >
-                    {unreadAcceptedCount}
+                    {unreadBoardCount}
+                  </span>
+                )}
+                {item.id === 'recurring' && pausedRecurringCount > 0 && (
+                  <span
+                    className="unread-dot-badge"
+                    aria-label={`已暫停週期排程 ${pausedRecurringCount} 筆`}
+                  >
+                    {pausedRecurringCount}
                   </span>
                 )}
                 {item.badge !== undefined && item.badge > 0 && (
@@ -228,12 +246,20 @@ export function SidebarNav({
             >
               <Icon size={19} />
               <span>{item.shortLabel}</span>
-              {item.id === 'board' && unreadAcceptedCount > 0 && (
+              {item.id === 'board' && unreadBoardCount > 0 && (
                 <span
                   className="unread-dot-badge mobile-nav-unread"
-                  aria-label={`未讀新承接訂單 ${unreadAcceptedCount} 筆`}
+                  aria-label={`未讀新訂單 ${unreadBoardCount} 筆`}
                 >
-                  {unreadAcceptedCount}
+                  {unreadBoardCount}
+                </span>
+              )}
+              {item.id === 'recurring' && pausedRecurringCount > 0 && (
+                <span
+                  className="unread-dot-badge mobile-nav-unread"
+                  aria-label={`已暫停週期排程 ${pausedRecurringCount} 筆`}
+                >
+                  {pausedRecurringCount}
                 </span>
               )}
             </button>

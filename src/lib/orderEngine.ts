@@ -10,12 +10,13 @@ import type {
   OrderSeries,
   Persona,
   PersonaStats,
+  SeriesCompletionBonusResult,
   SeriesSummary,
   SortDirection,
   SortField,
   UpdateOrderInput,
 } from '../types/domain';
-import { DIFFICULTY_LIKES } from './constants';
+import { DIFFICULTY_LIKES, MAX_SERIES_STEPS } from './constants';
 import {
   buildTaiwanDeadlineIso,
   buildTaiwanStartOfDayIso,
@@ -171,6 +172,105 @@ export function evaluateBonusLikes(
   return { bonusLikes: 0, summary: '' };
 }
 
+/**
+ * Returns the number of calendar days elapsed after release/creation before decay_from_release reaches 0.
+ * Returns null if bonusInitial <= 0 or bonusDecayPerDay <= 0 (does not decay to 0).
+ */
+export function computeDecayZeroDays(
+  bonusInitial: number,
+  bonusDecayPerDay: number,
+): number | null {
+  const initial = clampNonNegativeInt(bonusInitial);
+  const decay = clampNonNegativeInt(bonusDecayPerDay);
+  if (initial <= 0 || decay <= 0) {
+    return null;
+  }
+  return Math.ceil(initial / decay);
+}
+
+export function getOrderMaxPossibleBonus(
+  order: Pick<
+    Order,
+    | 'bonusMode'
+    | 'bonusPerDay'
+    | 'bonusInitial'
+    | 'bonusDecayPerDay'
+    | 'isTimed'
+    | 'deadlineAt'
+    | 'releaseAt'
+    | 'createdAt'
+  >,
+): number {
+  if (order.bonusMode === 'decay_from_release') {
+    return clampNonNegativeInt(order.bonusInitial);
+  }
+  if (order.bonusMode === 'early_per_day') {
+    if (!order.isTimed || !order.deadlineAt || order.bonusPerDay <= 0) {
+      return 0;
+    }
+    const anchorIso = order.releaseAt ?? order.createdAt;
+    const maxEarlyDays = Math.max(0, getTaiwanCalendarDayDiff(anchorIso, order.deadlineAt));
+    return maxEarlyDays * clampNonNegativeInt(order.bonusPerDay);
+  }
+  return 0;
+}
+
+/**
+ * Weighted Series Completion Bonus:
+ * X + Y * [sum(ratio_i * difficulty_i) / sum(difficulty_i)]
+ * evaluated over all steps in the series that have maxPossibleBonus > 0.
+ */
+export function computeSeriesCompletionBonus(
+  series: Pick<OrderSeries, 'completionBonusBase' | 'completionBonusScaled'>,
+  seriesOrders: Order[],
+): SeriesCompletionBonusResult {
+  const baseBonus = clampNonNegativeInt(series.completionBonusBase);
+  const scaledMax = clampNonNegativeInt(series.completionBonusScaled);
+
+  let weightedRatioSum = 0;
+  let totalDifficultyWeight = 0;
+  let eligibleOrderCount = 0;
+
+  for (const order of seriesOrders) {
+    const maxPossible = getOrderMaxPossibleBonus(order);
+    if (maxPossible <= 0) {
+      continue;
+    }
+    eligibleOrderCount += 1;
+    const achievedRatio =
+      order.status === 'completed'
+        ? Math.min(1, Math.max(0, order.awardedBonusLikes / maxPossible))
+        : 0;
+    const weight = Math.max(1, order.difficulty);
+    weightedRatioSum += achievedRatio * weight;
+    totalDifficultyWeight += weight;
+  }
+
+  const weightedRatio =
+    totalDifficultyWeight > 0 ? weightedRatioSum / totalDifficultyWeight : 0;
+  const scaledPart =
+    scaledMax > 0 ? Math.round(scaledMax * weightedRatio) : 0;
+  const totalSeriesBonus = baseBonus + scaledPart;
+  const pct = Math.round(weightedRatio * 100);
+  const summary =
+    eligibleOrderCount > 0
+      ? `系列完成獎勵 ${baseBonus} + (${scaledMax} × ${pct}%) = +${totalSeriesBonus} 讚`
+      : baseBonus > 0
+        ? `系列完成固定獎勵 +${baseBonus} 讚`
+        : '';
+
+  return {
+    totalSeriesBonus,
+    basePart: baseBonus,
+    scaledPart,
+    weightedRatio,
+    hasBonusSteps: eligibleOrderCount > 0,
+    eligibleOrderCount,
+    totalDifficultyWeight,
+    summary,
+  };
+}
+
 export function createOrderRecord(
   input: CreateOrderInput,
   nextOrderCodeNumber: number,
@@ -248,12 +348,15 @@ export function createOrderRecord(
     bonusDecayPerDay: bonus.bonusDecayPerDay,
     awardedBaseLikes: 0,
     awardedBonusLikes: 0,
+    seriesBonusLikes: 0,
     seriesId: null,
     seriesPosition: null,
     releaseNextOnFailOrExpire: Boolean(input.releaseNextOnFailOrExpire),
     recurringRuleId: null,
+    recurringOccurrenceDate: null,
     clonedFromOrderId: input.clonedFromOrderId ?? null,
     currentVersion: 1,
+    availableUnread: status === 'available',
     acceptedUnread: status === 'accepted',
   };
 }
@@ -266,9 +369,10 @@ export function updateOrderRecord(
   if (
     existing.status === 'completed' ||
     existing.status === 'failed' ||
-    existing.status === 'expired'
+    existing.status === 'expired' ||
+    existing.status === 'cancelled'
   ) {
-    throw new Error('已結案、失敗或過期的訂單無法直接編輯');
+    throw new Error('已結案、失敗、過期或已取消的訂單無法直接編輯');
   }
 
   const trimmedTitle = input.title.trim();
@@ -311,29 +415,40 @@ export function updateOrderRecord(
 
   let nextStatus = existing.status;
   let nextAcceptedAt = existing.acceptedAt;
+  let nextAvailableUnread = existing.availableUnread;
   let nextAcceptedUnread = existing.acceptedUnread;
 
-  if (existing.seriesId !== null && existing.status === 'scheduled') {
+  if (existing.status === 'paused') {
+    nextStatus = 'paused';
+    nextAcceptedAt = null;
+    nextAvailableUnread = false;
+    nextAcceptedUnread = false;
+  } else if (existing.seriesId !== null && existing.status === 'scheduled') {
     nextStatus = 'scheduled';
     nextAcceptedAt = null;
+    nextAvailableUnread = false;
     nextAcceptedUnread = false;
   } else if (releaseAt && nowMs < new Date(releaseAt).getTime()) {
     nextStatus = 'scheduled';
     nextAcceptedAt = null;
+    nextAvailableUnread = false;
     nextAcceptedUnread = false;
   } else if (existing.status === 'scheduled') {
     if (input.isTimed && autoAccept) {
       nextStatus = 'accepted';
       nextAcceptedAt = nowIso;
+      nextAvailableUnread = false;
       nextAcceptedUnread = true;
     } else {
       nextStatus = 'available';
       nextAcceptedAt = null;
+      nextAvailableUnread = true;
       nextAcceptedUnread = false;
     }
   } else if (existing.status === 'available' && input.isTimed && autoAccept) {
     nextStatus = 'accepted';
     nextAcceptedAt = nowIso;
+    nextAvailableUnread = false;
     nextAcceptedUnread = true;
   } else if (nextStatus === 'accepted') {
     nextAcceptedAt = existing.acceptedAt ?? nowIso;
@@ -361,6 +476,7 @@ export function updateOrderRecord(
     bonusDecayPerDay: bonus.bonusDecayPerDay,
     releaseNextOnFailOrExpire:
       input.releaseNextOnFailOrExpire ?? existing.releaseNextOnFailOrExpire,
+    availableUnread: nextAvailableUnread,
     acceptedUnread: nextAcceptedUnread,
   };
 }
@@ -379,6 +495,7 @@ export function releaseOrderNow(
       status: 'accepted',
       releaseAt: nowIso,
       acceptedAt: nowIso,
+      availableUnread: false,
       acceptedUnread: true,
     };
   }
@@ -387,6 +504,7 @@ export function releaseOrderNow(
     status: 'available',
     releaseAt: nowIso,
     acceptedAt: null,
+    availableUnread: true,
     acceptedUnread: false,
   };
 }
@@ -412,6 +530,8 @@ export function reopenCompletedOrder(
     endedAt: null,
     awardedBaseLikes: 0,
     awardedBonusLikes: 0,
+    seriesBonusLikes: 0,
+    availableUnread: false,
     acceptedUnread: true,
   };
 }
@@ -431,7 +551,9 @@ export function isSeriesPredecessorSatisfied(
     return true;
   }
   if (
-    (prev.status === 'failed' || prev.status === 'expired') &&
+    (prev.status === 'failed' ||
+      prev.status === 'expired' ||
+      prev.status === 'cancelled') &&
     prev.releaseNextOnFailOrExpire
   ) {
     return true;
@@ -454,12 +576,17 @@ export function createSeriesRecords(
   if (input.steps.length === 0) {
     throw new Error('系列訂單至少需要 1 個步驟');
   }
+  if (input.steps.length > MAX_SERIES_STEPS) {
+    throw new Error(`系列訂單最多只能包含 ${MAX_SERIES_STEPS} 個步驟`);
+  }
 
   const series: OrderSeries = {
     id: generateId(),
     personaId: input.personaId,
     title: trimmedTitle,
     description: input.description.trim(),
+    completionBonusBase: clampNonNegativeInt(input.completionBonusBase),
+    completionBonusScaled: clampNonNegativeInt(input.completionBonusScaled),
     createdAt: now.toISOString(),
   };
 
@@ -499,6 +626,7 @@ export function createSeriesRecords(
       ...base,
       status: 'scheduled',
       acceptedAt: null,
+      availableUnread: false,
       acceptedUnread: false,
       seriesId: series.id,
       seriesPosition: idx + 1,
@@ -516,6 +644,9 @@ export function createAppendedSeriesOrder(
   nextOrderCodeNumber: number,
   now: Date = new Date(),
 ): Order {
+  if (existingSeriesOrders.length >= MAX_SERIES_STEPS) {
+    throw new Error(`系列訂單最多只能包含 ${MAX_SERIES_STEPS} 個步驟`);
+  }
   const sorted = [...existingSeriesOrders].sort(
     (a, b) => (a.seriesPosition ?? 0) - (b.seriesPosition ?? 0),
   );
@@ -551,7 +682,9 @@ export function createAppendedSeriesOrder(
   const predecessorReady =
     !last ||
     last.status === 'completed' ||
-    ((last.status === 'failed' || last.status === 'expired') &&
+    ((last.status === 'failed' ||
+      last.status === 'expired' ||
+      last.status === 'cancelled') &&
       last.releaseNextOnFailOrExpire);
 
   if (!predecessorReady) {
@@ -559,6 +692,7 @@ export function createAppendedSeriesOrder(
       ...base,
       status: 'scheduled',
       acceptedAt: null,
+      availableUnread: false,
       acceptedUnread: false,
       seriesId: series.id,
       seriesPosition: nextPos,
@@ -677,6 +811,7 @@ export function reconcileOverdueOrders(
               status: 'accepted',
               releaseAt: effectiveReleaseAt,
               acceptedAt: effectiveReleaseAt,
+              availableUnread: false,
               acceptedUnread: true,
             };
           } else {
@@ -684,6 +819,7 @@ export function reconcileOverdueOrders(
               ...nextOrder,
               status: 'available',
               releaseAt: effectiveReleaseAt,
+              availableUnread: true,
               acceptedUnread: false,
             };
           }
@@ -704,6 +840,7 @@ export function reconcileOverdueOrders(
             ...nextOrder,
             status: nextStatus,
             endedAt: nextOrder.deadlineAt,
+            availableUnread: false,
             acceptedUnread: false,
           };
           passChanged = true;
@@ -729,6 +866,7 @@ export function reconcileOverdueOrders(
       orig.releaseAt !== finalOrder.releaseAt ||
       orig.acceptedAt !== finalOrder.acceptedAt ||
       orig.endedAt !== finalOrder.endedAt ||
+      orig.availableUnread !== finalOrder.availableUnread ||
       orig.acceptedUnread !== finalOrder.acceptedUnread
     ) {
       changedOrders.push(finalOrder);
@@ -754,6 +892,7 @@ export function acceptOrder(order: Order, now: Date = new Date()): Order {
         ...order,
         status: 'expired',
         endedAt: order.deadlineAt,
+        availableUnread: false,
         acceptedUnread: false,
       };
     }
@@ -762,6 +901,7 @@ export function acceptOrder(order: Order, now: Date = new Date()): Order {
     ...order,
     status: 'accepted',
     acceptedAt: now.toISOString(),
+    availableUnread: false,
     acceptedUnread: true,
   };
 }
@@ -776,6 +916,17 @@ export function markOrderAcceptedRead(order: Order): Order {
   };
 }
 
+export function markOrderRead(order: Order): Order {
+  if (!order.availableUnread && !order.acceptedUnread) {
+    return order;
+  }
+  return {
+    ...order,
+    availableUnread: false,
+    acceptedUnread: false,
+  };
+}
+
 export function returnOrderToAvailable(order: Order): Order {
   if (order.status !== 'accepted') {
     throw new Error('只有已承接的訂單可以退回待承接清單');
@@ -784,6 +935,7 @@ export function returnOrderToAvailable(order: Order): Order {
     ...order,
     status: 'available',
     acceptedAt: null,
+    availableUnread: false,
     acceptedUnread: false,
   };
 }
@@ -796,8 +948,103 @@ export function failOrderManually(order: Order, now: Date = new Date()): Order {
     ...order,
     status: 'failed',
     endedAt: now.toISOString(),
+    availableUnread: false,
     acceptedUnread: false,
   };
+}
+
+export function pauseOrder(order: Order): Order {
+  if (order.status !== 'available' && order.status !== 'accepted') {
+    throw new Error('只有待承接或已承接的訂單可以暫停');
+  }
+  return {
+    ...order,
+    status: 'paused',
+    acceptedAt: null,
+    availableUnread: false,
+    acceptedUnread: false,
+  };
+}
+
+export function resumePausedOrder(order: Order, now: Date = new Date()): Order {
+  if (order.status !== 'paused') {
+    throw new Error('只有已暫停的訂單可以恢復');
+  }
+  if (
+    order.isTimed &&
+    order.deadlineAt &&
+    now.getTime() > new Date(order.deadlineAt).getTime()
+  ) {
+    throw new Error('此限時訂單已超過截止時間，請先修改截止時間後再恢復，或直接取消訂單');
+  }
+  return {
+    ...order,
+    status: 'available',
+    acceptedAt: null,
+    availableUnread: true,
+    acceptedUnread: false,
+  };
+}
+
+export function cancelOrder(order: Order, now: Date = new Date()): Order {
+  if (
+    order.status === 'completed' ||
+    order.status === 'failed' ||
+    order.status === 'expired' ||
+    order.status === 'cancelled'
+  ) {
+    throw new Error('已結案、失敗、過期或已取消的訂單無法重複取消');
+  }
+  return {
+    ...order,
+    status: 'cancelled',
+    endedAt: now.toISOString(),
+    availableUnread: false,
+    acceptedUnread: false,
+  };
+}
+
+export function restoreFailedOrCancelledOrder(
+  order: Order,
+  now: Date = new Date(),
+): Order {
+  if (order.status === 'failed') {
+    if (
+      order.isTimed &&
+      order.deadlineAt &&
+      now.getTime() > new Date(order.deadlineAt).getTime()
+    ) {
+      throw new Error('此限時訂單已超過截止時間，無法退回已承接；請使用「複製重發」另開新單');
+    }
+    return {
+      ...order,
+      status: 'accepted',
+      endedAt: null,
+      acceptedAt: order.acceptedAt ?? now.toISOString(),
+      availableUnread: false,
+      acceptedUnread: true,
+    };
+  }
+
+  if (order.status === 'cancelled') {
+    if (
+      order.isTimed &&
+      order.deadlineAt &&
+      now.getTime() > new Date(order.deadlineAt).getTime()
+    ) {
+      throw new Error('此限時訂單已超過截止時間，無法恢復至待承接；請使用「複製重發」另開新單');
+    }
+    return {
+      ...order,
+      status: 'available',
+      endedAt: null,
+      acceptedAt: null,
+      availableUnread: true,
+      acceptedUnread: false,
+    };
+  }
+
+  throw new Error('只有已失敗或已取消的訂單可以恢復');
 }
 
 export function completeOrder(
@@ -818,6 +1065,8 @@ export function completeOrder(
     endedAt: nowIso,
     awardedBaseLikes,
     awardedBonusLikes,
+    seriesBonusLikes: 0,
+    availableUnread: false,
     acceptedUnread: false,
   };
 
@@ -828,6 +1077,7 @@ export function completeOrder(
       personaId: order.personaId,
       baseLikes: awardedBaseLikes,
       bonusLikes: awardedBonusLikes,
+      seriesBonusLikes: 0,
       totalLikes: awardedBaseLikes + awardedBonusLikes,
       awardedAt: nowIso,
     },
@@ -932,6 +1182,8 @@ export function computePersonaStats(
         completed: 0,
         failed: 0,
         expired: 0,
+        paused: 0,
+        cancelled: 0,
       },
       totalOrders: 0,
       baseLikesGiven: 0,

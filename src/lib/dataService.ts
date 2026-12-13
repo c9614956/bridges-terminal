@@ -2,6 +2,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import type {
   AttachmentInput,
   CreateOrderInput,
+  CreateRecurringRuleInput,
   CreateSeriesInput,
   CreateSeriesStepInput,
   DataMode,
@@ -11,29 +12,44 @@ import type {
   OrderSeries,
   OrderType,
   Persona,
+  RecurringRule,
+  SeriesCompletionBonusResult,
   TerminalSnapshot,
   Unit,
   UpdateOrderInput,
+  UpdateRecurringRuleInput,
 } from '../types/domain';
 import {
   acceptOrder as acceptOrderRule,
+  cancelOrder as cancelOrderRule,
   completeOrder as completeOrderRule,
+  computeSeriesCompletionBonus,
   createAppendedSeriesOrder,
   createOrderRecord,
   createSeriesRecords,
   failOrderManually,
   generateId,
   getNextOrderCodeNumber,
-  markOrderAcceptedRead,
+  markOrderRead as markOrderReadRule,
+  pauseOrder as pauseOrderRule,
   reconcileOverdueOrders,
   releaseOrderNow as releaseOrderNowRule,
   reopenCompletedOrder,
+  restoreFailedOrCancelledOrder,
+  resumePausedOrder as resumePausedOrderRule,
   returnOrderToAvailable,
   updateOrderRecord,
 } from './orderEngine';
+import {
+  generateDueRecurringOrders,
+  instantiateRecurringOrder,
+  previewNextOccurrences,
+  scheduleAfterCompletionNextRun,
+} from './recurringEngine';
 import { compressAttachmentImage, compressAvatarImage } from './imageUtils';
 import { createSeedSnapshot } from './seedData';
 import { supabase } from './supabaseClient';
+import { buildTaiwanStartOfDayIso, getTaiwanDateString } from './taiwanTime';
 
 const LOCAL_STORAGE_KEY = 'bridges_terminal_v1';
 
@@ -82,16 +98,32 @@ export interface TerminalDataService {
   ): Promise<{ order: Order; attachments: OrderAttachment[] }>;
   releaseOrderNow(orderId: string): Promise<Order>;
   acceptOrder(orderId: string): Promise<Order>;
-  markAcceptedOrderRead(orderId: string): Promise<Order>;
+  markOrderRead(orderId: string): Promise<Order>;
   returnOrder(orderId: string): Promise<Order>;
   failOrder(orderId: string): Promise<{ order: Order; unlockedOrders: Order[] }>;
   completeOrder(orderId: string): Promise<{
     order: Order;
     ledgerEntry: LikesLedgerEntry;
     bonusSummary: string;
+    seriesBonusResult: SeriesCompletionBonusResult | null;
+    unlockedOrders: Order[];
+    updatedRecurringRule: RecurringRule | null;
+  }>;
+  reopenOrder(orderId: string): Promise<{
+    order: Order;
+    clawedBackOrder: Order | null;
+    updatedLedgerEntry: LikesLedgerEntry | null;
+  }>;
+  pauseOrder(orderId: string): Promise<Order>;
+  resumeOrder(orderId: string): Promise<Order>;
+  cancelOrder(orderId: string): Promise<{ order: Order; unlockedOrders: Order[] }>;
+  restoreOrder(orderId: string): Promise<Order>;
+  deleteOrder(orderId: string): Promise<{
+    deletedOrderId: string;
+    deletedSeriesId: string | null;
+    updatedOrders: Order[];
     unlockedOrders: Order[];
   }>;
-  reopenOrder(orderId: string): Promise<Order>;
   createSeries(input: CreateSeriesInput): Promise<{
     series: OrderSeries;
     orders: Order[];
@@ -99,7 +131,12 @@ export interface TerminalDataService {
   }>;
   updateSeries(
     seriesId: string,
-    input: { title: string; description: string },
+    input: {
+      title: string;
+      description: string;
+      completionBonusBase?: number;
+      completionBonusScaled?: number;
+    },
   ): Promise<OrderSeries>;
   appendSeriesStep(
     seriesId: string,
@@ -111,8 +148,207 @@ export interface TerminalDataService {
     updatedSeriesOrders: Order[];
     unlockedOrders: Order[];
   }>;
+  createRecurringRule(input: CreateRecurringRuleInput): Promise<{
+    rule: RecurringRule;
+    spawnedOrders: Order[];
+    spawnedAttachments: OrderAttachment[];
+  }>;
+  updateRecurringRule(
+    ruleId: string,
+    input: UpdateRecurringRuleInput,
+  ): Promise<RecurringRule>;
+  toggleRecurringRuleActive(
+    ruleId: string,
+    isActive: boolean,
+  ): Promise<{
+    rule: RecurringRule;
+    spawnedOrders: Order[];
+    spawnedAttachments: OrderAttachment[];
+  }>;
+  deleteRecurringRule(ruleId: string): Promise<void>;
+  triggerRecurringRuleNow(ruleId: string): Promise<{
+    rule: RecurringRule;
+    order: Order;
+    attachments: OrderAttachment[];
+  }>;
+  syncRecurringAndOverdue(): Promise<{
+    orders: Order[];
+    attachments: OrderAttachment[];
+    recurringRules: RecurringRule[];
+    createdOrderIds: string[];
+    changedOrderIds: string[];
+  }>;
   reconcileAllOverdue(): Promise<{ orders: Order[]; changedIds: string[] }>;
   resetDemoData?(): Promise<TerminalSnapshot>;
+}
+
+// ---------- Recurring Rule Builders ----------
+
+function normalizeRuleBonus(input: CreateRecurringRuleInput) {
+  let bonusMode = input.bonusMode ?? 'none';
+  if (!input.isTimed && bonusMode === 'early_per_day') {
+    bonusMode = 'none';
+  }
+  if (bonusMode === 'early_per_day') {
+    const bonusPerDay = Math.max(0, Math.floor(input.bonusPerDay ?? 0));
+    if (bonusPerDay <= 0) {
+      return {
+        bonusMode: 'none' as const,
+        bonusPerDay: 0,
+        bonusInitial: 0,
+        bonusDecayPerDay: 0,
+      };
+    }
+    return {
+      bonusMode: 'early_per_day' as const,
+      bonusPerDay,
+      bonusInitial: 0,
+      bonusDecayPerDay: 0,
+    };
+  }
+  if (bonusMode === 'decay_from_release') {
+    const bonusInitial = Math.max(0, Math.floor(input.bonusInitial ?? 0));
+    const bonusDecayPerDay = Math.max(0, Math.floor(input.bonusDecayPerDay ?? 0));
+    if (bonusInitial <= 0) {
+      return {
+        bonusMode: 'none' as const,
+        bonusPerDay: 0,
+        bonusInitial: 0,
+        bonusDecayPerDay: 0,
+      };
+    }
+    return {
+      bonusMode: 'decay_from_release' as const,
+      bonusPerDay: 0,
+      bonusInitial,
+      bonusDecayPerDay,
+    };
+  }
+  return {
+    bonusMode: 'none' as const,
+    bonusPerDay: 0,
+    bonusInitial: 0,
+    bonusDecayPerDay: 0,
+  };
+}
+
+function buildNewRecurringRuleRecord(
+  input: CreateRecurringRuleInput,
+  now: Date,
+): RecurringRule {
+  const title = input.title.trim();
+  if (!title) throw new Error('週期訂單標題不可為空');
+  if (!input.personaId) throw new Error('必須選擇委託分身');
+  if (!input.orderTypeId) throw new Error('必須選擇訂單類型');
+
+  const anchorDate = input.anchorDate.trim() || getTaiwanDateString(now);
+  const bonus = normalizeRuleBonus(input);
+
+  const baseRule: RecurringRule = {
+    id: generateId(),
+    personaId: input.personaId,
+    orderTypeId: input.orderTypeId,
+    title,
+    description: input.description.trim(),
+    difficulty: input.difficulty,
+    isTimed: input.isTimed,
+    autoAccept: input.isTimed ? Boolean(input.autoAccept) : false,
+    bonusMode: bonus.bonusMode,
+    bonusPerDay: bonus.bonusPerDay,
+    bonusInitial: bonus.bonusInitial,
+    bonusDecayPerDay: bonus.bonusDecayPerDay,
+    recurrenceType: input.recurrenceType,
+    recurrenceConfig: input.recurrenceConfig ?? {},
+    overlapPolicy: input.overlapPolicy ?? 'stack',
+    endMode: input.endMode ?? 'never',
+    endDate:
+      input.endMode === 'until_date' && input.endDate?.trim()
+        ? input.endDate.trim()
+        : null,
+    maxOccurrences:
+      input.endMode === 'max_occurrences' &&
+      input.maxOccurrences &&
+      input.maxOccurrences >= 1
+        ? Math.floor(input.maxOccurrences)
+        : null,
+    generatedCount: 0,
+    anchorDate,
+    lastGeneratedDate: null,
+    nextRunDate: anchorDate,
+    templateAttachments: input.templateAttachments ?? [],
+    isActive: input.isActive ?? true,
+    createdAt: now.toISOString(),
+  };
+
+  if (baseRule.recurrenceType === 'after_completion_days') {
+    return baseRule;
+  }
+
+  const anchorNow = new Date(buildTaiwanStartOfDayIso(anchorDate));
+  const firstPreview = previewNextOccurrences(baseRule, 1, anchorNow);
+  return {
+    ...baseRule,
+    nextRunDate: firstPreview[0]?.releaseDate ?? null,
+  };
+}
+
+function applyRecurringRuleUpdate(
+  existing: RecurringRule,
+  input: UpdateRecurringRuleInput,
+  now: Date,
+): RecurringRule {
+  const title = input.title.trim();
+  if (!title) throw new Error('週期訂單標題不可為空');
+  if (!input.personaId) throw new Error('必須選擇委託分身');
+  if (!input.orderTypeId) throw new Error('必須選擇訂單類型');
+
+  const anchorDate = input.anchorDate.trim() || existing.anchorDate;
+  const bonus = normalizeRuleBonus(input);
+
+  const updated: RecurringRule = {
+    ...existing,
+    personaId: input.personaId,
+    orderTypeId: input.orderTypeId,
+    title,
+    description: input.description.trim(),
+    difficulty: input.difficulty,
+    isTimed: input.isTimed,
+    autoAccept: input.isTimed ? Boolean(input.autoAccept) : false,
+    bonusMode: bonus.bonusMode,
+    bonusPerDay: bonus.bonusPerDay,
+    bonusInitial: bonus.bonusInitial,
+    bonusDecayPerDay: bonus.bonusDecayPerDay,
+    recurrenceType: input.recurrenceType,
+    recurrenceConfig: input.recurrenceConfig ?? {},
+    overlapPolicy: input.overlapPolicy ?? 'stack',
+    endMode: input.endMode ?? 'never',
+    endDate:
+      input.endMode === 'until_date' && input.endDate?.trim()
+        ? input.endDate.trim()
+        : null,
+    maxOccurrences:
+      input.endMode === 'max_occurrences' &&
+      input.maxOccurrences &&
+      input.maxOccurrences >= 1
+        ? Math.floor(input.maxOccurrences)
+        : null,
+    anchorDate,
+    templateAttachments: input.templateAttachments ?? existing.templateAttachments,
+    isActive: input.isActive ?? existing.isActive,
+  };
+
+  if (updated.recurrenceType === 'after_completion_days') {
+    if (!updated.lastGeneratedDate) {
+      return { ...updated, nextRunDate: anchorDate };
+    }
+    return updated;
+  }
+
+  const nextPreview = previewNextOccurrences(updated, 1, now);
+  return {
+    ...updated,
+    nextRunDate: nextPreview[0]?.releaseDate ?? null,
+  };
 }
 
 // ---------- Local Storage Repository ----------
@@ -152,13 +388,28 @@ function readLocalSnapshot(): TerminalSnapshot {
             title: typeof p.title === 'string' ? p.title : '',
           })),
           orderTypes: parsed.orderTypes,
-          series: Array.isArray(parsed.series) ? parsed.series : [],
+          series: Array.isArray(parsed.series)
+            ? parsed.series.map((s) => ({
+                ...s,
+                completionBonusBase: s.completionBonusBase ?? 0,
+                completionBonusScaled: s.completionBonusScaled ?? 0,
+              }))
+            : [],
+          recurringRules: Array.isArray(parsed.recurringRules)
+            ? parsed.recurringRules
+            : [],
           orders: parsed.orders.map((o) => ({
             ...o,
+            seriesBonusLikes: o.seriesBonusLikes ?? 0,
+            recurringOccurrenceDate: o.recurringOccurrenceDate ?? null,
+            availableUnread: Boolean(o.availableUnread),
             acceptedUnread: Boolean(o.acceptedUnread),
           })),
           attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
-          ledger: parsed.ledger,
+          ledger: parsed.ledger.map((l) => ({
+            ...l,
+            seriesBonusLikes: l.seriesBonusLikes ?? 0,
+          })),
         };
       }
     }
@@ -179,11 +430,10 @@ export class LocalDataService implements TerminalDataService {
 
   async loadSnapshot(): Promise<TerminalSnapshot> {
     const snapshot = readLocalSnapshot();
-    const reconciled = reconcileOverdueOrders(snapshot.orders);
-    if (reconciled.changedIds.length > 0) {
-      const nextSnapshot = { ...snapshot, orders: reconciled.orders };
-      writeLocalSnapshot(nextSnapshot);
-      return nextSnapshot;
+    const sync = this.applyLocalSync(snapshot, new Date());
+    if (sync.changed) {
+      writeLocalSnapshot(sync.snapshot);
+      return sync.snapshot;
     }
     return snapshot;
   }
@@ -298,6 +548,9 @@ export class LocalDataService implements TerminalDataService {
     if (snapshot.orders.some((o) => o.personaId === id)) {
       throw new Error('此分身已開立過訂單，為保留歷史帳本與紀錄無法直接刪除');
     }
+    if (snapshot.recurringRules.some((r) => r.personaId === id)) {
+      throw new Error('此分身仍關聯週期排程規則，請先移除或改派排程分身');
+    }
     writeLocalSnapshot({
       ...snapshot,
       personas: snapshot.personas.filter((p) => p.id !== id),
@@ -377,6 +630,9 @@ export class LocalDataService implements TerminalDataService {
     const snapshot = readLocalSnapshot();
     if (snapshot.orders.some((o) => o.orderTypeId === id)) {
       throw new Error('仍有訂單使用此類型，無法直接刪除');
+    }
+    if (snapshot.recurringRules.some((r) => r.orderTypeId === id)) {
+      throw new Error('仍有週期排程使用此類型，無法直接刪除');
     }
     writeLocalSnapshot({
       ...snapshot,
@@ -469,11 +725,11 @@ export class LocalDataService implements TerminalDataService {
     return updated;
   }
 
-  async markAcceptedOrderRead(orderId: string): Promise<Order> {
+  async markOrderRead(orderId: string): Promise<Order> {
     const snapshot = readLocalSnapshot();
     const target = snapshot.orders.find((o) => o.id === orderId);
     if (!target) throw new Error('找不到指定訂單');
-    const updated = markOrderAcceptedRead(target);
+    const updated = markOrderReadRule(target);
     if (updated !== target) {
       writeLocalSnapshot({
         ...snapshot,
@@ -519,46 +775,263 @@ export class LocalDataService implements TerminalDataService {
     order: Order;
     ledgerEntry: LikesLedgerEntry;
     bonusSummary: string;
+    seriesBonusResult: SeriesCompletionBonusResult | null;
     unlockedOrders: Order[];
+    updatedRecurringRule: RecurringRule | null;
   }> {
     const snapshot = readLocalSnapshot();
     const target = snapshot.orders.find((o) => o.id === orderId);
     if (!target) throw new Error('找不到指定訂單');
     const now = new Date();
-    const { order, ledgerEntry, bonusSummary } = completeOrderRule(target, now);
+    const {
+      order: completedBase,
+      ledgerEntry: baseLedger,
+      bonusSummary,
+    } = completeOrderRule(target, now);
+
+    let finalCompletedOrder = completedBase;
+    let totalBonusLikes = baseLedger.bonusLikes;
+    let seriesBonusLikes = 0;
+    let seriesBonusResult: SeriesCompletionBonusResult | null = null;
+
+    if (target.seriesId) {
+      const series = snapshot.series.find((s) => s.id === target.seriesId);
+      if (series) {
+        const allSeriesOrders = snapshot.orders
+          .filter((o) => o.seriesId === target.seriesId)
+          .map((o) => (o.id === orderId ? completedBase : o));
+        const allCompleted =
+          allSeriesOrders.length > 0 &&
+          allSeriesOrders.every((o) => o.status === 'completed');
+        const alreadyAwarded = allSeriesOrders.some((o) => o.seriesBonusLikes > 0);
+        if (
+          allCompleted &&
+          !alreadyAwarded &&
+          (series.completionBonusBase > 0 || series.completionBonusScaled > 0)
+        ) {
+          const res = computeSeriesCompletionBonus(series, allSeriesOrders);
+          if (res.totalSeriesBonus > 0) {
+            seriesBonusResult = res;
+            seriesBonusLikes = res.totalSeriesBonus;
+            totalBonusLikes = baseLedger.bonusLikes + res.totalSeriesBonus;
+            finalCompletedOrder = {
+              ...completedBase,
+              seriesBonusLikes: res.totalSeriesBonus,
+            };
+          }
+        }
+      }
+    }
+
     const fullEntry: LikesLedgerEntry = {
       id: generateId(),
-      ...ledgerEntry,
+      orderId: baseLedger.orderId,
+      personaId: baseLedger.personaId,
+      baseLikes: baseLedger.baseLikes,
+      bonusLikes: totalBonusLikes,
+      seriesBonusLikes,
+      totalLikes: baseLedger.baseLikes + totalBonusLikes,
+      awardedAt: baseLedger.awardedAt,
     };
-    const nextOrders = snapshot.orders.map((o) => (o.id === orderId ? order : o));
+
+    let updatedRecurringRule: RecurringRule | null = null;
+    let nextRules = snapshot.recurringRules;
+    if (target.recurringRuleId && finalCompletedOrder.endedAt) {
+      const rule = snapshot.recurringRules.find(
+        (r) => r.id === target.recurringRuleId,
+      );
+      if (
+        rule &&
+        rule.recurrenceType === 'after_completion_days' &&
+        rule.isActive
+      ) {
+        updatedRecurringRule = scheduleAfterCompletionNextRun(
+          rule,
+          finalCompletedOrder.endedAt,
+        );
+        nextRules = snapshot.recurringRules.map((r) =>
+          r.id === updatedRecurringRule!.id ? updatedRecurringRule! : r,
+        );
+      }
+    }
+
+    const nextOrders = snapshot.orders.map((o) =>
+      o.id === orderId ? finalCompletedOrder : o,
+    );
     const reconciled = reconcileOverdueOrders(nextOrders, now);
     const unlockedOrders = reconciled.changedOrders.filter((o) => o.id !== orderId);
-    const finalOrder = reconciled.orders.find((o) => o.id === orderId) ?? order;
+    const finalOrder =
+      reconciled.orders.find((o) => o.id === orderId) ?? finalCompletedOrder;
 
     writeLocalSnapshot({
       ...snapshot,
       orders: reconciled.orders,
+      recurringRules: nextRules,
       ledger: [fullEntry, ...snapshot.ledger],
     });
     return {
       order: finalOrder,
       ledgerEntry: fullEntry,
       bonusSummary,
+      seriesBonusResult,
       unlockedOrders,
+      updatedRecurringRule,
     };
   }
 
-  async reopenOrder(orderId: string): Promise<Order> {
+  async reopenOrder(orderId: string): Promise<{
+    order: Order;
+    clawedBackOrder: Order | null;
+    updatedLedgerEntry: LikesLedgerEntry | null;
+  }> {
     const snapshot = readLocalSnapshot();
     const target = snapshot.orders.find((o) => o.id === orderId);
     if (!target) throw new Error('找不到指定訂單');
     const updated = reopenCompletedOrder(target, new Date());
+
+    let clawedBackOrder: Order | null = null;
+    let updatedLedgerEntry: LikesLedgerEntry | null = null;
+    let nextOrders = snapshot.orders.map((o) => (o.id === orderId ? updated : o));
+    let nextLedger = snapshot.ledger.filter((entry) => entry.orderId !== orderId);
+
+    if (target.seriesId) {
+      const holder = nextOrders.find(
+        (o) =>
+          o.seriesId === target.seriesId &&
+          o.id !== orderId &&
+          o.seriesBonusLikes > 0,
+      );
+      if (holder) {
+        clawedBackOrder = { ...holder, seriesBonusLikes: 0 };
+        nextOrders = nextOrders.map((o) =>
+          o.id === holder.id ? clawedBackOrder! : o,
+        );
+        nextLedger = nextLedger.map((entry) => {
+          if (entry.orderId === holder.id) {
+            updatedLedgerEntry = {
+              ...entry,
+              bonusLikes: holder.awardedBonusLikes,
+              seriesBonusLikes: 0,
+              totalLikes: entry.baseLikes + holder.awardedBonusLikes,
+            };
+            return updatedLedgerEntry;
+          }
+          return entry;
+        });
+      }
+    }
+
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: nextOrders,
+      ledger: nextLedger,
+    });
+    return { order: updated, clawedBackOrder, updatedLedgerEntry };
+  }
+
+  async pauseOrder(orderId: string): Promise<Order> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const updated = pauseOrderRule(target);
     writeLocalSnapshot({
       ...snapshot,
       orders: snapshot.orders.map((o) => (o.id === orderId ? updated : o)),
-      ledger: snapshot.ledger.filter((entry) => entry.orderId !== orderId),
     });
     return updated;
+  }
+
+  async resumeOrder(orderId: string): Promise<Order> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const updated = resumePausedOrderRule(target, new Date());
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: snapshot.orders.map((o) => (o.id === orderId ? updated : o)),
+    });
+    return updated;
+  }
+
+  async cancelOrder(
+    orderId: string,
+  ): Promise<{ order: Order; unlockedOrders: Order[] }> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const now = new Date();
+    const cancelled = cancelOrderRule(target, now);
+    const nextOrders = snapshot.orders.map((o) => (o.id === orderId ? cancelled : o));
+    const reconciled = reconcileOverdueOrders(nextOrders, now);
+    const unlockedOrders = reconciled.changedOrders.filter((o) => o.id !== orderId);
+    const finalOrder =
+      reconciled.orders.find((o) => o.id === orderId) ?? cancelled;
+
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: reconciled.orders,
+    });
+    return { order: finalOrder, unlockedOrders };
+  }
+
+  async restoreOrder(orderId: string): Promise<Order> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const updated = restoreFailedOrCancelledOrder(target, new Date());
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: snapshot.orders.map((o) => (o.id === orderId ? updated : o)),
+    });
+    return updated;
+  }
+
+  async deleteOrder(orderId: string): Promise<{
+    deletedOrderId: string;
+    deletedSeriesId: string | null;
+    updatedOrders: Order[];
+    unlockedOrders: Order[];
+  }> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+
+    let nextOrders = snapshot.orders.filter((o) => o.id !== orderId);
+    let nextSeries = snapshot.series;
+    let deletedSeriesId: string | null = null;
+
+    if (target.seriesId) {
+      const remaining = nextOrders
+        .filter((o) => o.seriesId === target.seriesId)
+        .sort((a, b) => (a.seriesPosition ?? 9999) - (b.seriesPosition ?? 9999));
+
+      if (remaining.length === 0) {
+        nextSeries = snapshot.series.filter((s) => s.id !== target.seriesId);
+        deletedSeriesId = target.seriesId;
+      } else {
+        const posMap = new Map(remaining.map((o, idx) => [o.id, idx + 1]));
+        nextOrders = nextOrders.map((o) => {
+          if (o.seriesId !== target.seriesId) return o;
+          return { ...o, seriesPosition: posMap.get(o.id) ?? o.seriesPosition };
+        });
+      }
+    }
+
+    const reconciled = reconcileOverdueOrders(nextOrders, new Date());
+    writeLocalSnapshot({
+      ...snapshot,
+      series: nextSeries,
+      orders: reconciled.orders,
+      attachments: snapshot.attachments.filter((a) => a.orderId !== orderId),
+      ledger: snapshot.ledger.filter((l) => l.orderId !== orderId),
+    });
+
+    return {
+      deletedOrderId: orderId,
+      deletedSeriesId,
+      updatedOrders: reconciled.orders,
+      unlockedOrders: reconciled.changedOrders,
+    };
   }
 
   async createSeries(input: CreateSeriesInput): Promise<{
@@ -592,7 +1065,12 @@ export class LocalDataService implements TerminalDataService {
 
   async updateSeries(
     seriesId: string,
-    input: { title: string; description: string },
+    input: {
+      title: string;
+      description: string;
+      completionBonusBase?: number;
+      completionBonusScaled?: number;
+    },
   ): Promise<OrderSeries> {
     const clean = input.title.trim();
     if (!clean) throw new Error('系列名稱不可為空');
@@ -600,7 +1078,19 @@ export class LocalDataService implements TerminalDataService {
     let updated: OrderSeries | null = null;
     const nextSeries = snapshot.series.map((s) => {
       if (s.id === seriesId) {
-        updated = { ...s, title: clean, description: input.description.trim() };
+        updated = {
+          ...s,
+          title: clean,
+          description: input.description.trim(),
+          completionBonusBase:
+            input.completionBonusBase !== undefined
+              ? Math.max(0, Math.floor(input.completionBonusBase))
+              : s.completionBonusBase,
+          completionBonusScaled:
+            input.completionBonusScaled !== undefined
+              ? Math.max(0, Math.floor(input.completionBonusScaled))
+              : s.completionBonusScaled,
+        };
         return updated;
       }
       return s;
@@ -707,6 +1197,202 @@ export class LocalDataService implements TerminalDataService {
     };
   }
 
+  private applyLocalSync(snapshot: TerminalSnapshot, now: Date) {
+    const generated = generateDueRecurringOrders(
+      snapshot.recurringRules,
+      snapshot.orders,
+      getNextOrderCodeNumber(snapshot.orders),
+      now,
+    );
+    const updatedRuleMap = new Map(generated.updatedRules.map((r) => [r.id, r]));
+    const nextRules = snapshot.recurringRules.map(
+      (r) => updatedRuleMap.get(r.id) ?? r,
+    );
+    const combinedOrders = [...generated.createdOrders, ...snapshot.orders];
+    const reconciled = reconcileOverdueOrders(combinedOrders, now);
+    const nextAttachments =
+      generated.createdAttachments.length > 0
+        ? [...snapshot.attachments, ...generated.createdAttachments]
+        : snapshot.attachments;
+
+    const changed =
+      generated.createdOrders.length > 0 ||
+      generated.updatedRules.length > 0 ||
+      reconciled.changedIds.length > 0;
+
+    const nextSnapshot: TerminalSnapshot = changed
+      ? {
+          ...snapshot,
+          recurringRules: nextRules,
+          orders: reconciled.orders,
+          attachments: nextAttachments,
+        }
+      : snapshot;
+
+    return {
+      snapshot: nextSnapshot,
+      createdOrders: generated.createdOrders,
+      createdAttachments: generated.createdAttachments,
+      changedOrderIds: reconciled.changedIds,
+      changed,
+    };
+  }
+
+  async createRecurringRule(input: CreateRecurringRuleInput): Promise<{
+    rule: RecurringRule;
+    spawnedOrders: Order[];
+    spawnedAttachments: OrderAttachment[];
+  }> {
+    const snapshot = readLocalSnapshot();
+    const now = new Date();
+    const draft = buildNewRecurringRuleRecord(input, now);
+    const withRule: TerminalSnapshot = {
+      ...snapshot,
+      recurringRules: [draft, ...snapshot.recurringRules],
+    };
+    const sync = this.applyLocalSync(withRule, now);
+    writeLocalSnapshot(sync.snapshot);
+
+    const savedRule =
+      sync.snapshot.recurringRules.find((r) => r.id === draft.id) ?? draft;
+    const spawnedForRule = sync.snapshot.orders.filter(
+      (o) =>
+        o.recurringRuleId === savedRule.id &&
+        sync.createdOrders.some((c) => c.id === o.id),
+    );
+    return {
+      rule: savedRule,
+      spawnedOrders: spawnedForRule,
+      spawnedAttachments: sync.createdAttachments,
+    };
+  }
+
+  async updateRecurringRule(
+    ruleId: string,
+    input: UpdateRecurringRuleInput,
+  ): Promise<RecurringRule> {
+    const snapshot = readLocalSnapshot();
+    const existing = snapshot.recurringRules.find((r) => r.id === ruleId);
+    if (!existing) throw new Error('找不到指定週期規則');
+    const updated = applyRecurringRuleUpdate(existing, input, new Date());
+    writeLocalSnapshot({
+      ...snapshot,
+      recurringRules: snapshot.recurringRules.map((r) =>
+        r.id === ruleId ? updated : r,
+      ),
+    });
+    return updated;
+  }
+
+  async toggleRecurringRuleActive(
+    ruleId: string,
+    isActive: boolean,
+  ): Promise<{
+    rule: RecurringRule;
+    spawnedOrders: Order[];
+    spawnedAttachments: OrderAttachment[];
+  }> {
+    const snapshot = readLocalSnapshot();
+    const existing = snapshot.recurringRules.find((r) => r.id === ruleId);
+    if (!existing) throw new Error('找不到指定週期規則');
+    const toggled: RecurringRule = { ...existing, isActive };
+    const withToggled: TerminalSnapshot = {
+      ...snapshot,
+      recurringRules: snapshot.recurringRules.map((r) =>
+        r.id === ruleId ? toggled : r,
+      ),
+    };
+    if (!isActive) {
+      writeLocalSnapshot(withToggled);
+      return { rule: toggled, spawnedOrders: [], spawnedAttachments: [] };
+    }
+
+    const sync = this.applyLocalSync(withToggled, new Date());
+    writeLocalSnapshot(sync.snapshot);
+    const savedRule =
+      sync.snapshot.recurringRules.find((r) => r.id === ruleId) ?? toggled;
+    const spawnedForRule = sync.snapshot.orders.filter(
+      (o) =>
+        o.recurringRuleId === savedRule.id &&
+        sync.createdOrders.some((c) => c.id === o.id),
+    );
+    return {
+      rule: savedRule,
+      spawnedOrders: spawnedForRule,
+      spawnedAttachments: sync.createdAttachments,
+    };
+  }
+
+  async deleteRecurringRule(ruleId: string): Promise<void> {
+    const snapshot = readLocalSnapshot();
+    writeLocalSnapshot({
+      ...snapshot,
+      recurringRules: snapshot.recurringRules.filter((r) => r.id !== ruleId),
+      orders: snapshot.orders.map((o) =>
+        o.recurringRuleId === ruleId ? { ...o, recurringRuleId: null } : o,
+      ),
+    });
+  }
+
+  async triggerRecurringRuleNow(ruleId: string): Promise<{
+    rule: RecurringRule;
+    order: Order;
+    attachments: OrderAttachment[];
+  }> {
+    const snapshot = readLocalSnapshot();
+    const rule = snapshot.recurringRules.find((r) => r.id === ruleId);
+    if (!rule) throw new Error('找不到指定週期規則');
+    const now = new Date();
+    const nextNum = getNextOrderCodeNumber(snapshot.orders);
+    const { order, attachments } = instantiateRecurringOrder(
+      rule,
+      null,
+      nextNum,
+      now,
+    );
+    const nextCount = rule.generatedCount + 1;
+    const hitMax =
+      rule.endMode === 'max_occurrences' &&
+      rule.maxOccurrences !== null &&
+      nextCount >= rule.maxOccurrences;
+    const updatedRule: RecurringRule = {
+      ...rule,
+      generatedCount: nextCount,
+      isActive: hitMax ? false : rule.isActive,
+      nextRunDate: hitMax ? null : rule.nextRunDate,
+    };
+    writeLocalSnapshot({
+      ...snapshot,
+      recurringRules: snapshot.recurringRules.map((r) =>
+        r.id === ruleId ? updatedRule : r,
+      ),
+      orders: [order, ...snapshot.orders],
+      attachments: [...snapshot.attachments, ...attachments],
+    });
+    return { rule: updatedRule, order, attachments };
+  }
+
+  async syncRecurringAndOverdue(): Promise<{
+    orders: Order[];
+    attachments: OrderAttachment[];
+    recurringRules: RecurringRule[];
+    createdOrderIds: string[];
+    changedOrderIds: string[];
+  }> {
+    const snapshot = readLocalSnapshot();
+    const sync = this.applyLocalSync(snapshot, new Date());
+    if (sync.changed) {
+      writeLocalSnapshot(sync.snapshot);
+    }
+    return {
+      orders: sync.snapshot.orders,
+      attachments: sync.snapshot.attachments,
+      recurringRules: sync.snapshot.recurringRules,
+      createdOrderIds: sync.createdOrders.map((o) => o.id),
+      changedOrderIds: sync.changedOrderIds,
+    };
+  }
+
   async reconcileAllOverdue(): Promise<{ orders: Order[]; changedIds: string[] }> {
     const snapshot = readLocalSnapshot();
     const reconciled = reconcileOverdueOrders(snapshot.orders, new Date());
@@ -757,6 +1443,8 @@ interface DbOrderSeriesRow {
   persona_id: string;
   title: string;
   description: string;
+  completion_bonus_base?: number;
+  completion_bonus_scaled?: number;
   created_at: string;
 }
 
@@ -794,12 +1482,15 @@ interface DbOrderRow {
   bonus_decay_per_day: number;
   awarded_base_likes: number;
   awarded_bonus_likes: number;
+  series_bonus_likes?: number;
   series_id: string | null;
   series_position: number | null;
   release_next_on_fail_or_expire: boolean;
   recurring_rule_id: string | null;
+  recurring_occurrence_date?: string | null;
   cloned_from_order_id: string | null;
   current_version: number;
+  available_unread?: boolean;
   accepted_unread?: boolean;
 }
 
@@ -810,8 +1501,38 @@ interface DbLedgerRow {
   persona_id: string;
   base_likes: number;
   bonus_likes: number;
+  series_bonus_likes?: number;
   total_likes: number;
   awarded_at: string;
+}
+
+interface DbRecurringRuleRow {
+  id: string;
+  owner_id: string;
+  persona_id: string;
+  order_type_id: string;
+  title: string;
+  description: string;
+  difficulty: number;
+  is_timed: boolean;
+  auto_accept: boolean;
+  bonus_mode: Order['bonusMode'];
+  bonus_per_day: number;
+  bonus_initial: number;
+  bonus_decay_per_day: number;
+  recurrence_type: RecurringRule['recurrenceType'];
+  recurrence_config: RecurringRule['recurrenceConfig'];
+  overlap_policy?: RecurringRule['overlapPolicy'];
+  end_mode?: RecurringRule['endMode'];
+  end_date?: string | null;
+  max_occurrences?: number | null;
+  generated_count?: number;
+  anchor_date?: string;
+  last_generated_date?: string | null;
+  next_run_date: string | null;
+  template_attachments?: AttachmentInput[];
+  is_active: boolean;
+  created_at: string;
 }
 
 function mapUnit(row: DbUnitRow): Unit {
@@ -849,6 +1570,8 @@ function mapSeries(row: DbOrderSeriesRow): OrderSeries {
     personaId: row.persona_id,
     title: row.title,
     description: row.description,
+    completionBonusBase: row.completion_bonus_base ?? 0,
+    completionBonusScaled: row.completion_bonus_scaled ?? 0,
     createdAt: row.created_at,
   };
 }
@@ -888,12 +1611,15 @@ function mapOrder(row: DbOrderRow): Order {
     bonusDecayPerDay: row.bonus_decay_per_day,
     awardedBaseLikes: row.awarded_base_likes,
     awardedBonusLikes: row.awarded_bonus_likes,
+    seriesBonusLikes: row.series_bonus_likes ?? 0,
     seriesId: row.series_id,
     seriesPosition: row.series_position,
     releaseNextOnFailOrExpire: row.release_next_on_fail_or_expire,
     recurringRuleId: row.recurring_rule_id,
+    recurringOccurrenceDate: row.recurring_occurrence_date ?? null,
     clonedFromOrderId: row.cloned_from_order_id,
     currentVersion: row.current_version,
+    availableUnread: Boolean(row.available_unread),
     acceptedUnread: Boolean(row.accepted_unread),
   };
 }
@@ -905,8 +1631,41 @@ function mapLedger(row: DbLedgerRow): LikesLedgerEntry {
     personaId: row.persona_id,
     baseLikes: row.base_likes,
     bonusLikes: row.bonus_likes,
+    seriesBonusLikes: row.series_bonus_likes ?? 0,
     totalLikes: row.total_likes,
     awardedAt: row.awarded_at,
+  };
+}
+
+function mapRecurringRule(row: DbRecurringRuleRow): RecurringRule {
+  return {
+    id: row.id,
+    personaId: row.persona_id,
+    orderTypeId: row.order_type_id,
+    title: row.title,
+    description: row.description,
+    difficulty: row.difficulty,
+    isTimed: row.is_timed,
+    autoAccept: row.auto_accept,
+    bonusMode: row.bonus_mode,
+    bonusPerDay: row.bonus_per_day,
+    bonusInitial: row.bonus_initial,
+    bonusDecayPerDay: row.bonus_decay_per_day,
+    recurrenceType: row.recurrence_type,
+    recurrenceConfig: row.recurrence_config ?? {},
+    overlapPolicy: row.overlap_policy ?? 'stack',
+    endMode: row.end_mode ?? 'never',
+    endDate: row.end_date ?? null,
+    maxOccurrences: row.max_occurrences ?? null,
+    generatedCount: row.generated_count ?? 0,
+    anchorDate: row.anchor_date ?? row.created_at.slice(0, 10),
+    lastGeneratedDate: row.last_generated_date ?? null,
+    nextRunDate: row.next_run_date,
+    templateAttachments: Array.isArray(row.template_attachments)
+      ? row.template_attachments
+      : [],
+    isActive: Boolean(row.is_active),
+    createdAt: row.created_at,
   };
 }
 
@@ -915,7 +1674,7 @@ function translatePgError(err: { code?: string; message: string }, fallback: str
     return new Error('名稱重複，請使用其他名稱');
   }
   if (err.code === '23503') {
-    return new Error('此項目仍有關聯資料（如分身或訂單），無法直接刪除');
+    return new Error('此項目仍有關聯資料（如分身、訂單或週期排程），無法直接刪除');
   }
   return new Error(err.message || fallback);
 }
@@ -942,6 +1701,7 @@ export class SupabaseDataService implements TerminalDataService {
       personasRes,
       typesRes,
       seriesRes,
+      rulesRes,
       ordersRes,
       attachmentsRes,
       ledgerRes,
@@ -950,6 +1710,7 @@ export class SupabaseDataService implements TerminalDataService {
       client.from('personas').select('*').order('created_at', { ascending: true }),
       client.from('order_types').select('*').order('created_at', { ascending: true }),
       client.from('order_series').select('*').order('created_at', { ascending: false }),
+      client.from('recurring_rules').select('*').order('created_at', { ascending: false }),
       client.from('orders').select('*').order('created_at', { ascending: false }),
       client
         .from('order_attachments')
@@ -962,38 +1723,33 @@ export class SupabaseDataService implements TerminalDataService {
     if (personasRes.error) throw translatePgError(personasRes.error, '載入分身失敗');
     if (typesRes.error) throw translatePgError(typesRes.error, '載入訂單類型失敗');
     if (seriesRes.error) throw translatePgError(seriesRes.error, '載入系列訂單失敗');
+    if (rulesRes.error) throw translatePgError(rulesRes.error, '載入週期排程規則失敗');
     if (ordersRes.error) throw translatePgError(ordersRes.error, '載入訂單失敗');
     if (attachmentsRes.error) {
       throw translatePgError(attachmentsRes.error, '載入訂單附件失敗');
     }
     if (ledgerRes.error) throw translatePgError(ledgerRes.error, '載入讚數帳本失敗');
 
+    const rules = (rulesRes.data as DbRecurringRuleRow[]).map(mapRecurringRule);
     const orders = (ordersRes.data as DbOrderRow[]).map(mapOrder);
-    const reconciled = reconcileOverdueOrders(orders, new Date());
-    if (reconciled.changedOrders.length > 0) {
-      await Promise.all(
-        reconciled.changedOrders.map((o) =>
-          client
-            .from('orders')
-            .update({
-              status: o.status,
-              release_at: o.releaseAt,
-              accepted_at: o.acceptedAt,
-              ended_at: o.endedAt,
-              accepted_unread: o.acceptedUnread,
-            })
-            .eq('id', o.id),
-        ),
-      );
-    }
+    const baseAttachments = (attachmentsRes.data as DbOrderAttachmentRow[]).map(
+      mapAttachment,
+    );
+
+    const sync = await this.runRecurringGenerationAndReconcile(
+      new Date(),
+      rules,
+      orders,
+    );
 
     return {
       units: (unitsRes.data as DbUnitRow[]).map(mapUnit),
       personas: (personasRes.data as DbPersonaRow[]).map(mapPersona),
       orderTypes: (typesRes.data as DbOrderTypeRow[]).map(mapOrderType),
       series: (seriesRes.data as DbOrderSeriesRow[]).map(mapSeries),
-      orders: reconciled.orders,
-      attachments: (attachmentsRes.data as DbOrderAttachmentRow[]).map(mapAttachment),
+      recurringRules: sync.recurringRules,
+      orders: sync.orders,
+      attachments: [...baseAttachments, ...sync.createdAttachments],
       ledger: (ledgerRes.data as DbLedgerRow[]).map(mapLedger),
     };
   }
@@ -1249,6 +2005,37 @@ export class SupabaseDataService implements TerminalDataService {
     }
   }
 
+  private toDbRecurringInsert(rule: RecurringRule) {
+    return {
+      id: rule.id,
+      owner_id: this.ownerId,
+      persona_id: rule.personaId,
+      order_type_id: rule.orderTypeId,
+      title: rule.title,
+      description: rule.description,
+      difficulty: rule.difficulty,
+      is_timed: rule.isTimed,
+      auto_accept: rule.autoAccept,
+      bonus_mode: rule.bonusMode,
+      bonus_per_day: rule.bonusPerDay,
+      bonus_initial: rule.bonusInitial,
+      bonus_decay_per_day: rule.bonusDecayPerDay,
+      recurrence_type: rule.recurrenceType,
+      recurrence_config: rule.recurrenceConfig,
+      overlap_policy: rule.overlapPolicy,
+      end_mode: rule.endMode,
+      end_date: rule.endDate,
+      max_occurrences: rule.maxOccurrences,
+      generated_count: rule.generatedCount,
+      anchor_date: rule.anchorDate,
+      last_generated_date: rule.lastGeneratedDate,
+      next_run_date: rule.nextRunDate,
+      template_attachments: rule.templateAttachments,
+      is_active: rule.isActive,
+      created_at: rule.createdAt,
+    };
+  }
+
   private toDbOrderInsert(draft: Order) {
     return {
       id: draft.id,
@@ -1274,10 +2061,14 @@ export class SupabaseDataService implements TerminalDataService {
       bonus_decay_per_day: draft.bonusDecayPerDay,
       awarded_base_likes: draft.awardedBaseLikes,
       awarded_bonus_likes: draft.awardedBonusLikes,
+      series_bonus_likes: draft.seriesBonusLikes,
       series_id: draft.seriesId,
       series_position: draft.seriesPosition,
       release_next_on_fail_or_expire: draft.releaseNextOnFailOrExpire,
+      recurring_rule_id: draft.recurringRuleId,
+      recurring_occurrence_date: draft.recurringOccurrenceDate,
       cloned_from_order_id: draft.clonedFromOrderId,
+      available_unread: draft.availableUnread,
       accepted_unread: draft.acceptedUnread,
     };
   }
@@ -1304,6 +2095,7 @@ export class SupabaseDataService implements TerminalDataService {
               release_at: o.releaseAt,
               accepted_at: o.acceptedAt,
               ended_at: o.endedAt,
+              available_unread: o.availableUnread,
               accepted_unread: o.acceptedUnread,
             })
             .eq('id', o.id),
@@ -1371,6 +2163,7 @@ export class SupabaseDataService implements TerminalDataService {
         bonus_initial: next.bonusInitial,
         bonus_decay_per_day: next.bonusDecayPerDay,
         release_next_on_fail_or_expire: next.releaseNextOnFailOrExpire,
+        available_unread: next.availableUnread,
         accepted_unread: next.acceptedUnread,
       })
       .eq('id', orderId)
@@ -1442,6 +2235,7 @@ export class SupabaseDataService implements TerminalDataService {
         status: next.status,
         release_at: next.releaseAt,
         accepted_at: next.acceptedAt,
+        available_unread: next.availableUnread,
         accepted_unread: next.acceptedUnread,
       })
       .eq('id', orderId)
@@ -1472,6 +2266,7 @@ export class SupabaseDataService implements TerminalDataService {
         status: next.status,
         accepted_at: next.acceptedAt,
         ended_at: next.endedAt,
+        available_unread: next.availableUnread,
         accepted_unread: next.acceptedUnread,
       })
       .eq('id', orderId)
@@ -1481,11 +2276,11 @@ export class SupabaseDataService implements TerminalDataService {
     return mapOrder(data as DbOrderRow);
   }
 
-  async markAcceptedOrderRead(orderId: string): Promise<Order> {
+  async markOrderRead(orderId: string): Promise<Order> {
     const client = this.getClient();
     const { data, error } = await client
       .from('orders')
-      .update({ accepted_unread: false })
+      .update({ available_unread: false, accepted_unread: false })
       .eq('id', orderId)
       .select()
       .single();
@@ -1502,6 +2297,7 @@ export class SupabaseDataService implements TerminalDataService {
       .update({
         status: next.status,
         accepted_at: next.acceptedAt,
+        available_unread: next.availableUnread,
         accepted_unread: next.acceptedUnread,
       })
       .eq('id', orderId)
@@ -1523,6 +2319,7 @@ export class SupabaseDataService implements TerminalDataService {
       .update({
         status: next.status,
         ended_at: next.endedAt,
+        available_unread: false,
         accepted_unread: next.acceptedUnread,
       })
       .eq('id', orderId)
@@ -1541,21 +2338,71 @@ export class SupabaseDataService implements TerminalDataService {
     order: Order;
     ledgerEntry: LikesLedgerEntry;
     bonusSummary: string;
+    seriesBonusResult: SeriesCompletionBonusResult | null;
     unlockedOrders: Order[];
+    updatedRecurringRule: RecurringRule | null;
   }> {
     const client = this.getClient();
     const now = new Date();
     const current = await this.fetchOrderById(orderId);
-    const { order: next, ledgerEntry, bonusSummary } = completeOrderRule(current, now);
+    const {
+      order: completedBase,
+      ledgerEntry: baseLedger,
+      bonusSummary,
+    } = completeOrderRule(current, now);
+
+    let finalCompletedOrder = completedBase;
+    let totalBonusLikes = baseLedger.bonusLikes;
+    let seriesBonusLikes = 0;
+    let seriesBonusResult: SeriesCompletionBonusResult | null = null;
+
+    if (current.seriesId) {
+      const [seriesRes, seriesOrdersRes] = await Promise.all([
+        client.from('order_series').select('*').eq('id', current.seriesId).single(),
+        client.from('orders').select('*').eq('series_id', current.seriesId),
+      ]);
+      if (seriesRes.error) {
+        throw translatePgError(seriesRes.error, '讀取系列訂單資訊失敗');
+      }
+      if (seriesOrdersRes.error) {
+        throw translatePgError(seriesOrdersRes.error, '讀取系列步驟訂單失敗');
+      }
+      const series = mapSeries(seriesRes.data as DbOrderSeriesRow);
+      const allSeriesOrders = (seriesOrdersRes.data as DbOrderRow[])
+        .map(mapOrder)
+        .map((o) => (o.id === orderId ? completedBase : o));
+      const allCompleted =
+        allSeriesOrders.length > 0 &&
+        allSeriesOrders.every((o) => o.status === 'completed');
+      const alreadyAwarded = allSeriesOrders.some((o) => o.seriesBonusLikes > 0);
+      if (
+        allCompleted &&
+        !alreadyAwarded &&
+        (series.completionBonusBase > 0 || series.completionBonusScaled > 0)
+      ) {
+        const res = computeSeriesCompletionBonus(series, allSeriesOrders);
+        if (res.totalSeriesBonus > 0) {
+          seriesBonusResult = res;
+          seriesBonusLikes = res.totalSeriesBonus;
+          totalBonusLikes = baseLedger.bonusLikes + res.totalSeriesBonus;
+          finalCompletedOrder = {
+            ...completedBase,
+            seriesBonusLikes: res.totalSeriesBonus,
+          };
+        }
+      }
+    }
 
     const { data: orderData, error: orderErr } = await client
       .from('orders')
       .update({
-        status: next.status,
-        ended_at: next.endedAt,
-        awarded_base_likes: next.awardedBaseLikes,
-        awarded_bonus_likes: next.awardedBonusLikes,
-        accepted_unread: next.acceptedUnread,
+        status: finalCompletedOrder.status,
+        ended_at: finalCompletedOrder.endedAt,
+        awarded_base_likes: finalCompletedOrder.awardedBaseLikes,
+        awarded_bonus_likes: finalCompletedOrder.awardedBonusLikes,
+        series_bonus_likes: finalCompletedOrder.seriesBonusLikes,
+        available_unread: false,
+        accepted_unread: false,
       })
       .eq('id', orderId)
       .select()
@@ -1566,15 +2413,49 @@ export class SupabaseDataService implements TerminalDataService {
       .from('likes_ledger')
       .insert({
         owner_id: this.ownerId,
-        order_id: ledgerEntry.orderId,
-        persona_id: ledgerEntry.personaId,
-        base_likes: ledgerEntry.baseLikes,
-        bonus_likes: ledgerEntry.bonusLikes,
-        awarded_at: ledgerEntry.awardedAt,
+        order_id: baseLedger.orderId,
+        persona_id: baseLedger.personaId,
+        base_likes: baseLedger.baseLikes,
+        bonus_likes: totalBonusLikes,
+        series_bonus_likes: seriesBonusLikes,
+        awarded_at: baseLedger.awardedAt,
       })
       .select()
       .single();
     if (ledgerErr) throw translatePgError(ledgerErr, '寫入讚數帳本失敗');
+
+    let updatedRecurringRule: RecurringRule | null = null;
+    if (current.recurringRuleId) {
+      const { data: ruleRow } = await client
+        .from('recurring_rules')
+        .select('*')
+        .eq('id', current.recurringRuleId)
+        .maybeSingle();
+      if (ruleRow) {
+        const mappedRule = mapRecurringRule(ruleRow as DbRecurringRuleRow);
+        if (
+          mappedRule.recurrenceType === 'after_completion_days' &&
+          mappedRule.isActive &&
+          finalCompletedOrder.endedAt
+        ) {
+          const nextRule = scheduleAfterCompletionNextRun(
+            mappedRule,
+            finalCompletedOrder.endedAt,
+          );
+          const { data: savedRuleRow, error: ruleErr } = await client
+            .from('recurring_rules')
+            .update({
+              next_run_date: nextRule.nextRunDate,
+              is_active: nextRule.isActive,
+            })
+            .eq('id', mappedRule.id)
+            .select()
+            .single();
+          if (ruleErr) throw translatePgError(ruleErr, '重排週期下次時間失敗');
+          updatedRecurringRule = mapRecurringRule(savedRuleRow as DbRecurringRuleRow);
+        }
+      }
+    }
 
     const reconciled = await this.reconcileAndPersistAll(now);
     const finalOrder =
@@ -1586,11 +2467,17 @@ export class SupabaseDataService implements TerminalDataService {
       order: finalOrder,
       ledgerEntry: mapLedger(ledgerData as DbLedgerRow),
       bonusSummary,
+      seriesBonusResult,
       unlockedOrders,
+      updatedRecurringRule,
     };
   }
 
-  async reopenOrder(orderId: string): Promise<Order> {
+  async reopenOrder(orderId: string): Promise<{
+    order: Order;
+    clawedBackOrder: Order | null;
+    updatedLedgerEntry: LikesLedgerEntry | null;
+  }> {
     const client = this.getClient();
     const current = await this.fetchOrderById(orderId);
     const next = reopenCompletedOrder(current, new Date());
@@ -1609,13 +2496,200 @@ export class SupabaseDataService implements TerminalDataService {
         ended_at: next.endedAt,
         awarded_base_likes: 0,
         awarded_bonus_likes: 0,
+        series_bonus_likes: 0,
+        available_unread: false,
         accepted_unread: next.acceptedUnread,
       })
       .eq('id', orderId)
       .select()
       .single();
     if (error) throw translatePgError(error, '退回已結案訂單失敗');
+
+    let clawedBackOrder: Order | null = null;
+    let updatedLedgerEntry: LikesLedgerEntry | null = null;
+
+    if (current.seriesId) {
+      const { data: bonusHolders } = await client
+        .from('orders')
+        .select('*')
+        .eq('series_id', current.seriesId)
+        .gt('series_bonus_likes', 0);
+
+      const holders = ((bonusHolders as DbOrderRow[] | null) ?? []).map(mapOrder);
+      for (const holder of holders) {
+        if (holder.id === orderId) continue;
+        const { data: updatedHolder } = await client
+          .from('orders')
+          .update({ series_bonus_likes: 0 })
+          .eq('id', holder.id)
+          .select()
+          .single();
+        if (updatedHolder) {
+          clawedBackOrder = mapOrder(updatedHolder as DbOrderRow);
+        }
+        const { data: updatedLedger } = await client
+          .from('likes_ledger')
+          .update({
+            bonus_likes: holder.awardedBonusLikes,
+            series_bonus_likes: 0,
+          })
+          .eq('order_id', holder.id)
+          .select()
+          .maybeSingle();
+        if (updatedLedger) {
+          updatedLedgerEntry = mapLedger(updatedLedger as DbLedgerRow);
+        }
+      }
+    }
+
+    return {
+      order: mapOrder(data as DbOrderRow),
+      clawedBackOrder,
+      updatedLedgerEntry,
+    };
+  }
+
+  async pauseOrder(orderId: string): Promise<Order> {
+    const client = this.getClient();
+    const current = await this.fetchOrderById(orderId);
+    const next = pauseOrderRule(current);
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        status: next.status,
+        accepted_at: next.acceptedAt,
+        available_unread: false,
+        accepted_unread: false,
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '暫停訂單失敗');
     return mapOrder(data as DbOrderRow);
+  }
+
+  async resumeOrder(orderId: string): Promise<Order> {
+    const client = this.getClient();
+    const current = await this.fetchOrderById(orderId);
+    const next = resumePausedOrderRule(current, new Date());
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        status: next.status,
+        accepted_at: next.acceptedAt,
+        available_unread: next.availableUnread,
+        accepted_unread: false,
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '恢復訂單失敗');
+    return mapOrder(data as DbOrderRow);
+  }
+
+  async cancelOrder(
+    orderId: string,
+  ): Promise<{ order: Order; unlockedOrders: Order[] }> {
+    const client = this.getClient();
+    const now = new Date();
+    const current = await this.fetchOrderById(orderId);
+    const next = cancelOrderRule(current, now);
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        status: next.status,
+        ended_at: next.endedAt,
+        available_unread: false,
+        accepted_unread: false,
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '取消訂單失敗');
+
+    const reconciled = await this.reconcileAndPersistAll(now);
+    const finalOrder =
+      reconciled.orders.find((o) => o.id === orderId) ?? mapOrder(data as DbOrderRow);
+    const unlockedOrders = reconciled.changedOrders.filter((o) => o.id !== orderId);
+    return { order: finalOrder, unlockedOrders };
+  }
+
+  async restoreOrder(orderId: string): Promise<Order> {
+    const client = this.getClient();
+    const current = await this.fetchOrderById(orderId);
+    const next = restoreFailedOrCancelledOrder(current, new Date());
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        status: next.status,
+        ended_at: next.endedAt,
+        accepted_at: next.acceptedAt,
+        available_unread: next.availableUnread,
+        accepted_unread: next.acceptedUnread,
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '恢復訂單失敗');
+    return mapOrder(data as DbOrderRow);
+  }
+
+  async deleteOrder(orderId: string): Promise<{
+    deletedOrderId: string;
+    deletedSeriesId: string | null;
+    updatedOrders: Order[];
+    unlockedOrders: Order[];
+  }> {
+    const client = this.getClient();
+    const target = await this.fetchOrderById(orderId);
+
+    const { data: attRows } = await client
+      .from('order_attachments')
+      .select('file_path')
+      .eq('order_id', orderId);
+    const attPaths = ((attRows as Array<{ file_path: string }> | null) ?? []).map(
+      (r) => r.file_path,
+    );
+
+    const { error: delErr } = await client.from('orders').delete().eq('id', orderId);
+    if (delErr) throw translatePgError(delErr, '刪除訂單失敗');
+
+    await this.cleanupUnusedStoragePaths(attPaths);
+
+    let deletedSeriesId: string | null = null;
+    if (target.seriesId) {
+      const { data: remRows, error: remErr } = await client
+        .from('orders')
+        .select('*')
+        .eq('series_id', target.seriesId);
+      if (remErr) throw translatePgError(remErr, '讀取系列剩餘訂單失敗');
+
+      const remaining = (remRows as DbOrderRow[])
+        .map(mapOrder)
+        .sort((a, b) => (a.seriesPosition ?? 9999) - (b.seriesPosition ?? 9999));
+
+      if (remaining.length === 0) {
+        await client.from('order_series').delete().eq('id', target.seriesId);
+        deletedSeriesId = target.seriesId;
+      } else {
+        await Promise.all(
+          remaining.map((o, idx) =>
+            client
+              .from('orders')
+              .update({ series_position: idx + 1 })
+              .eq('id', o.id),
+          ),
+        );
+      }
+    }
+
+    const reconciled = await this.reconcileAndPersistAll(new Date());
+    return {
+      deletedOrderId: orderId,
+      deletedSeriesId,
+      updatedOrders: reconciled.orders,
+      unlockedOrders: reconciled.changedOrders,
+    };
   }
 
   async createSeries(input: CreateSeriesInput): Promise<{
@@ -1647,6 +2721,8 @@ export class SupabaseDataService implements TerminalDataService {
         persona_id: series.personaId,
         title: series.title,
         description: series.description,
+        completion_bonus_base: series.completionBonusBase,
+        completion_bonus_scaled: series.completionBonusScaled,
         created_at: series.createdAt,
       })
       .select()
@@ -1685,17 +2761,40 @@ export class SupabaseDataService implements TerminalDataService {
 
   async updateSeries(
     seriesId: string,
-    input: { title: string; description: string },
+    input: {
+      title: string;
+      description: string;
+      completionBonusBase?: number;
+      completionBonusScaled?: number;
+    },
   ): Promise<OrderSeries> {
     const clean = input.title.trim();
     if (!clean) throw new Error('系列名稱不可為空');
     const client = this.getClient();
+    const patch: {
+      title: string;
+      description: string;
+      completion_bonus_base?: number;
+      completion_bonus_scaled?: number;
+    } = {
+      title: clean,
+      description: input.description.trim(),
+    };
+    if (input.completionBonusBase !== undefined) {
+      patch.completion_bonus_base = Math.max(
+        0,
+        Math.floor(input.completionBonusBase),
+      );
+    }
+    if (input.completionBonusScaled !== undefined) {
+      patch.completion_bonus_scaled = Math.max(
+        0,
+        Math.floor(input.completionBonusScaled),
+      );
+    }
     const { data, error } = await client
       .from('order_series')
-      .update({
-        title: clean,
-        description: input.description.trim(),
-      })
+      .update(patch)
       .eq('id', seriesId)
       .select()
       .single();
@@ -1819,6 +2918,350 @@ export class SupabaseDataService implements TerminalDataService {
       deletedOrderId: orderId,
       updatedSeriesOrders,
       unlockedOrders: reconciled.changedOrders,
+    };
+  }
+
+  private async runRecurringGenerationAndReconcile(
+    now: Date,
+    initialRules?: RecurringRule[],
+    initialOrders?: Order[],
+  ): Promise<{
+    orders: Order[];
+    createdOrders: Order[];
+    createdAttachments: OrderAttachment[];
+    recurringRules: RecurringRule[];
+    changedOrderIds: string[];
+  }> {
+    const client = this.getClient();
+    let rules = initialRules;
+    let orders = initialOrders;
+
+    if (!rules || !orders) {
+      const [rulesRes, ordersRes] = await Promise.all([
+        rules
+          ? Promise.resolve({ data: null, error: null })
+          : client
+              .from('recurring_rules')
+              .select('*')
+              .order('created_at', { ascending: false }),
+        orders
+          ? Promise.resolve({ data: null, error: null })
+          : client.from('orders').select('*').order('created_at', { ascending: false }),
+      ]);
+      if (rulesRes.error) throw translatePgError(rulesRes.error, '讀取週期規則失敗');
+      if (ordersRes.error) throw translatePgError(ordersRes.error, '讀取訂單失敗');
+      if (!rules && rulesRes.data) {
+        rules = (rulesRes.data as DbRecurringRuleRow[]).map(mapRecurringRule);
+      }
+      if (!orders && ordersRes.data) {
+        orders = (ordersRes.data as DbOrderRow[]).map(mapOrder);
+      }
+    }
+
+    const safeRules = rules ?? [];
+    const safeOrders = orders ?? [];
+    const nextCode = getNextOrderCodeNumber(safeOrders);
+    const generated = generateDueRecurringOrders(
+      safeRules,
+      safeOrders,
+      nextCode,
+      now,
+    );
+
+    const insertedOrders: Order[] = [];
+    const insertedAttachments: OrderAttachment[] = [];
+
+    for (const draft of generated.createdOrders) {
+      const { data: insertedRow, error: insErr } = await client
+        .from('orders')
+        .insert(this.toDbOrderInsert(draft))
+        .select()
+        .single();
+      if (insErr) {
+        if (insErr.code === '23505') {
+          continue;
+        }
+        throw translatePgError(insErr, '建立週期排程訂單失敗');
+      }
+      const mapped = mapOrder(insertedRow as DbOrderRow);
+      insertedOrders.push(mapped);
+
+      const draftAtts = generated.createdAttachments.filter(
+        (a) => a.orderId === draft.id,
+      );
+      if (draftAtts.length > 0) {
+        const atts = await this.insertAttachmentsForOrder(
+          mapped.id,
+          draftAtts.map((a) => ({
+            filePath: a.filePath,
+            publicUrl: a.publicUrl,
+            fileName: a.fileName,
+          })),
+        );
+        insertedAttachments.push(...atts);
+      }
+    }
+
+    const updatedRuleMap = new Map(generated.updatedRules.map((r) => [r.id, r]));
+    if (generated.updatedRules.length > 0) {
+      await Promise.all(
+        generated.updatedRules.map((r) =>
+          client
+            .from('recurring_rules')
+            .update({
+              generated_count: r.generatedCount,
+              last_generated_date: r.lastGeneratedDate,
+              next_run_date: r.nextRunDate,
+              is_active: r.isActive,
+            })
+            .eq('id', r.id),
+        ),
+      );
+    }
+
+    const combinedOrders = [...insertedOrders, ...safeOrders];
+    const reconciled = reconcileOverdueOrders(combinedOrders, now);
+    if (reconciled.changedOrders.length > 0) {
+      await Promise.all(
+        reconciled.changedOrders.map((o) =>
+          client
+            .from('orders')
+            .update({
+              status: o.status,
+              release_at: o.releaseAt,
+              accepted_at: o.acceptedAt,
+              ended_at: o.endedAt,
+              available_unread: o.availableUnread,
+              accepted_unread: o.acceptedUnread,
+            })
+            .eq('id', o.id),
+        ),
+      );
+    }
+
+    const finalRules = safeRules.map((r) => updatedRuleMap.get(r.id) ?? r);
+    return {
+      orders: reconciled.orders,
+      createdOrders: insertedOrders,
+      createdAttachments: insertedAttachments,
+      recurringRules: finalRules,
+      changedOrderIds: reconciled.changedIds,
+    };
+  }
+
+  async createRecurringRule(input: CreateRecurringRuleInput): Promise<{
+    rule: RecurringRule;
+    spawnedOrders: Order[];
+    spawnedAttachments: OrderAttachment[];
+  }> {
+    const client = this.getClient();
+    const now = new Date();
+    const draft = buildNewRecurringRuleRecord(input, now);
+
+    const { data, error } = await client
+      .from('recurring_rules')
+      .insert(this.toDbRecurringInsert(draft))
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '建立週期排程規則失敗');
+
+    let savedRule = mapRecurringRule(data as DbRecurringRuleRow);
+    const sync = await this.runRecurringGenerationAndReconcile(now);
+    savedRule = sync.recurringRules.find((r) => r.id === savedRule.id) ?? savedRule;
+
+    const spawnedForRule = sync.orders.filter(
+      (o) =>
+        o.recurringRuleId === savedRule.id &&
+        sync.createdOrders.some((c) => c.id === o.id),
+    );
+    return {
+      rule: savedRule,
+      spawnedOrders: spawnedForRule,
+      spawnedAttachments: sync.createdAttachments,
+    };
+  }
+
+  async updateRecurringRule(
+    ruleId: string,
+    input: UpdateRecurringRuleInput,
+  ): Promise<RecurringRule> {
+    const client = this.getClient();
+    const { data: existingRow, error: fetchErr } = await client
+      .from('recurring_rules')
+      .select('*')
+      .eq('id', ruleId)
+      .single();
+    if (fetchErr) throw translatePgError(fetchErr, '找不到指定週期規則');
+
+    const now = new Date();
+    const next = applyRecurringRuleUpdate(
+      mapRecurringRule(existingRow as DbRecurringRuleRow),
+      input,
+      now,
+    );
+
+    const { data, error } = await client
+      .from('recurring_rules')
+      .update({
+        persona_id: next.personaId,
+        order_type_id: next.orderTypeId,
+        title: next.title,
+        description: next.description,
+        difficulty: next.difficulty,
+        is_timed: next.isTimed,
+        auto_accept: next.autoAccept,
+        bonus_mode: next.bonusMode,
+        bonus_per_day: next.bonusPerDay,
+        bonus_initial: next.bonusInitial,
+        bonus_decay_per_day: next.bonusDecayPerDay,
+        recurrence_type: next.recurrenceType,
+        recurrence_config: next.recurrenceConfig,
+        overlap_policy: next.overlapPolicy,
+        end_mode: next.endMode,
+        end_date: next.endDate,
+        max_occurrences: next.maxOccurrences,
+        anchor_date: next.anchorDate,
+        next_run_date: next.nextRunDate,
+        template_attachments: next.templateAttachments,
+        is_active: next.isActive,
+      })
+      .eq('id', ruleId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '更新週期排程規則失敗');
+    return mapRecurringRule(data as DbRecurringRuleRow);
+  }
+
+  async toggleRecurringRuleActive(
+    ruleId: string,
+    isActive: boolean,
+  ): Promise<{
+    rule: RecurringRule;
+    spawnedOrders: Order[];
+    spawnedAttachments: OrderAttachment[];
+  }> {
+    const client = this.getClient();
+    const { data, error } = await client
+      .from('recurring_rules')
+      .update({ is_active: isActive })
+      .eq('id', ruleId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '切換週期規則狀態失敗');
+
+    let savedRule = mapRecurringRule(data as DbRecurringRuleRow);
+    if (!isActive) {
+      return { rule: savedRule, spawnedOrders: [], spawnedAttachments: [] };
+    }
+
+    const sync = await this.runRecurringGenerationAndReconcile(new Date());
+    savedRule = sync.recurringRules.find((r) => r.id === savedRule.id) ?? savedRule;
+    const spawnedForRule = sync.orders.filter(
+      (o) =>
+        o.recurringRuleId === savedRule.id &&
+        sync.createdOrders.some((c) => c.id === o.id),
+    );
+    return {
+      rule: savedRule,
+      spawnedOrders: spawnedForRule,
+      spawnedAttachments: sync.createdAttachments,
+    };
+  }
+
+  async deleteRecurringRule(ruleId: string): Promise<void> {
+    const client = this.getClient();
+    const { error } = await client
+      .from('recurring_rules')
+      .delete()
+      .eq('id', ruleId);
+    if (error) throw translatePgError(error, '刪除週期規則失敗');
+  }
+
+  async triggerRecurringRuleNow(ruleId: string): Promise<{
+    rule: RecurringRule;
+    order: Order;
+    attachments: OrderAttachment[];
+  }> {
+    const client = this.getClient();
+    const now = new Date();
+    const [ruleRes, codesRes] = await Promise.all([
+      client.from('recurring_rules').select('*').eq('id', ruleId).single(),
+      client.from('orders').select('order_code'),
+    ]);
+    if (ruleRes.error) throw translatePgError(ruleRes.error, '找不到指定週期規則');
+    if (codesRes.error) throw translatePgError(codesRes.error, '讀取訂單編號失敗');
+
+    const rule = mapRecurringRule(ruleRes.data as DbRecurringRuleRow);
+    const pseudoOrders = (codesRes.data as Array<{ order_code: string }>).map(
+      (row) => ({ orderCode: row.order_code }) as Order,
+    );
+    const nextNum = getNextOrderCodeNumber(pseudoOrders);
+    const { order: draftOrder, attachments: draftAttachments } =
+      instantiateRecurringOrder(rule, null, nextNum, now);
+
+    const { data: orderData, error: orderErr } = await client
+      .from('orders')
+      .insert(this.toDbOrderInsert(draftOrder))
+      .select()
+      .single();
+    if (orderErr) throw translatePgError(orderErr, '手動產生週期訂單失敗');
+
+    const insertedOrder = mapOrder(orderData as DbOrderRow);
+    const insertedAtts = await this.insertAttachmentsForOrder(
+      insertedOrder.id,
+      draftAttachments.map((a) => ({
+        filePath: a.filePath,
+        publicUrl: a.publicUrl,
+        fileName: a.fileName,
+      })),
+    );
+
+    const nextCount = rule.generatedCount + 1;
+    const hitMax =
+      rule.endMode === 'max_occurrences' &&
+      rule.maxOccurrences !== null &&
+      nextCount >= rule.maxOccurrences;
+
+    const { data: ruleData, error: ruleErr } = await client
+      .from('recurring_rules')
+      .update({
+        generated_count: nextCount,
+        is_active: hitMax ? false : rule.isActive,
+        next_run_date: hitMax ? null : rule.nextRunDate,
+      })
+      .eq('id', ruleId)
+      .select()
+      .single();
+    if (ruleErr) throw translatePgError(ruleErr, '更新週期計數失敗');
+
+    return {
+      rule: mapRecurringRule(ruleData as DbRecurringRuleRow),
+      order: insertedOrder,
+      attachments: insertedAtts,
+    };
+  }
+
+  async syncRecurringAndOverdue(): Promise<{
+    orders: Order[];
+    attachments: OrderAttachment[];
+    recurringRules: RecurringRule[];
+    createdOrderIds: string[];
+    changedOrderIds: string[];
+  }> {
+    const client = this.getClient();
+    const sync = await this.runRecurringGenerationAndReconcile(new Date());
+    const { data: attRows, error: attErr } = await client
+      .from('order_attachments')
+      .select('*')
+      .order('created_at', { ascending: true });
+    if (attErr) throw translatePgError(attErr, '載入訂單附件失敗');
+
+    return {
+      orders: sync.orders,
+      attachments: (attRows as DbOrderAttachmentRow[]).map(mapAttachment),
+      recurringRules: sync.recurringRules,
+      createdOrderIds: sync.createdOrders.map((o) => o.id),
+      changedOrderIds: sync.changedOrderIds,
     };
   }
 

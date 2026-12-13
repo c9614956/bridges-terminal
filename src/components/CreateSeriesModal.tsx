@@ -18,7 +18,8 @@ import type {
   Persona,
   Unit,
 } from '../types/domain';
-import { BONUS_MODE_LABELS, DIFFICULTY_LEVELS } from '../lib/constants';
+import { BONUS_MODE_LABELS, DIFFICULTY_LEVELS, MAX_SERIES_STEPS } from '../lib/constants';
+import { computeDecayZeroDays } from '../lib/orderEngine';
 import { buildTaiwanDeadlineIso, buildTaiwanStartOfDayIso, formatTaiwanDateTime } from '../lib/taiwanTime';
 import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
@@ -105,6 +106,8 @@ export function CreateSeriesModal({
   const [personaId, setPersonaId] = useState(personas[0]?.id ?? '');
   const [seriesTitle, setSeriesTitle] = useState('');
   const [seriesDescription, setSeriesDescription] = useState('');
+  const [completionBonusBaseInput, setCompletionBonusBaseInput] = useState('0');
+  const [completionBonusScaledInput, setCompletionBonusScaledInput] = useState('0');
   const [steps, setSteps] = useState<StepDraft[]>(() => [
     makeStepDraft(defaultTypeId),
     makeStepDraft(defaultTypeId),
@@ -124,7 +127,11 @@ export function CreateSeriesModal({
   }
 
   function handleAddStep() {
-    setSteps((prev) => [...prev, makeStepDraft(defaultTypeId)]);
+    setSteps((prev) =>
+      prev.length >= MAX_SERIES_STEPS
+        ? prev
+        : [...prev, makeStepDraft(defaultTypeId)],
+    );
   }
 
   function handleMoveStep(index: number, delta: -1 | 1) {
@@ -319,6 +326,14 @@ export function CreateSeriesModal({
         personaId: effectivePersonaId,
         title: seriesTitle.trim(),
         description: seriesDescription.trim(),
+        completionBonusBase: Math.max(
+          0,
+          Math.floor(Number(completionBonusBaseInput) || 0),
+        ),
+        completionBonusScaled: Math.max(
+          0,
+          Math.floor(Number(completionBonusScaledInput) || 0),
+        ),
         steps: builtSteps,
       });
       onClose();
@@ -491,6 +506,48 @@ export function CreateSeriesModal({
               />
             </div>
 
+            {/* Optional Series Completion Weighted Bonus */}
+            <div className="panel" style={{ padding: 12, backgroundColor: 'var(--bg-elevated)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+                <span className="field-label" style={{ marginBottom: 0 }}>
+                  全系列完工額外獎勵（選填）：X + Y × [依難度加權之額外讚取得率]
+                </span>
+                <span className="mono" style={{ fontSize: 11.5, color: 'var(--accent-cyan)' }}>
+                  僅計算含額外讚之步驟並按 LV 加權
+                </span>
+              </div>
+              <div className="form-row-2">
+                <div>
+                  <label className="field-label" htmlFor="series-bonus-base-input">
+                    固定完工讚數（X）
+                  </label>
+                  <input
+                    id="series-bonus-base-input"
+                    type="number"
+                    min={0}
+                    step={1}
+                    className="input-control"
+                    value={completionBonusBaseInput}
+                    onChange={(e) => setCompletionBonusBaseInput(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="series-bonus-scaled-input">
+                    加權浮動滿額（Y）
+                  </label>
+                  <input
+                    id="series-bonus-scaled-input"
+                    type="number"
+                    min={0}
+                    step={1}
+                    className="input-control"
+                    value={completionBonusScaledInput}
+                    onChange={(e) => setCompletionBonusScaledInput(e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+
             {/* Live Timed Series Detection & Total Likes Summary */}
             <div
               className={`banner ${timedStepCount > 0 ? 'amber' : ''}`}
@@ -500,7 +557,7 @@ export function CreateSeriesModal({
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Layers size={16} style={{ color: timedStepCount > 0 ? 'var(--accent-amber)' : 'var(--accent-cyan)' }} />
                 <span>
-                  共 <strong>{steps.length}</strong> 個連續步驟 · 基本總讚{' '}
+                  共 <strong>{steps.length}</strong> / {MAX_SERIES_STEPS} 個步驟 · 基本總讚{' '}
                   <strong>{totalBaseLikes.toLocaleString()}</strong>
                 </span>
               </div>
@@ -683,30 +740,42 @@ export function CreateSeriesModal({
                   )}
 
                   {step.bonusMode === 'decay_from_release' && (
-                    <div className="form-row-2">
-                      <div>
-                        <label className="field-label">首日獎勵（N）</label>
-                        <input
-                          type="number"
-                          min={1}
-                          className="input-control"
-                          value={step.bonusInitialInput}
-                          onChange={(e) =>
-                            updateStep(idx, { bonusInitialInput: e.target.value })
-                          }
-                        />
+                    <div>
+                      <div className="form-row-2">
+                        <div>
+                          <label className="field-label">首日獎勵（N）</label>
+                          <input
+                            type="number"
+                            min={1}
+                            className="input-control"
+                            value={step.bonusInitialInput}
+                            onChange={(e) =>
+                              updateStep(idx, { bonusInitialInput: e.target.value })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="field-label">每天遞減（k）</label>
+                          <input
+                            type="number"
+                            min={0}
+                            className="input-control"
+                            value={step.bonusDecayInput}
+                            onChange={(e) =>
+                              updateStep(idx, { bonusDecayInput: e.target.value })
+                            }
+                          />
+                        </div>
                       </div>
-                      <div>
-                        <label className="field-label">每天遞減（k）</label>
-                        <input
-                          type="number"
-                          min={0}
-                          className="input-control"
-                          value={step.bonusDecayInput}
-                          onChange={(e) =>
-                            updateStep(idx, { bonusDecayInput: e.target.value })
-                          }
-                        />
+                      <div className="mono" style={{ fontSize: 11.5, color: 'var(--accent-emerald)', marginTop: 6 }}>
+                        {(() => {
+                          const initVal = Math.max(0, Math.floor(Number(step.bonusInitialInput) || 0));
+                          const decVal = Math.max(0, Math.floor(Number(step.bonusDecayInput) || 0));
+                          const zeroDays = computeDecayZeroDays(initVal, decVal);
+                          return zeroDays !== null
+                            ? `預計釋出第 ${zeroDays + 1} 天起歸 0（滿 ${zeroDays} 天，不扣基本讚）`
+                            : '不會自動歸 0（不扣基本讚）';
+                        })()}
                       </div>
                     </div>
                   )}
@@ -757,7 +826,7 @@ export function CreateSeriesModal({
                           })
                         }
                       />
-                      <span>若此單失敗／過期，仍自動釋出下一單</span>
+                      <span>若此單失敗、取消或過期，仍自動釋出下一單</span>
                     </label>
                   </div>
 
@@ -843,10 +912,13 @@ export function CreateSeriesModal({
               type="button"
               id="btn-add-series-step"
               className="btn btn-ghost btn-full"
+              disabled={steps.length >= MAX_SERIES_STEPS}
               onClick={handleAddStep}
             >
               <Plus size={15} />
-              + 新增下一個步驟（目前共 {steps.length} 單）
+              {steps.length >= MAX_SERIES_STEPS
+                ? `已達系列上限 ${MAX_SERIES_STEPS} 單`
+                : `+ 新增下一個步驟（目前共 ${steps.length} / ${MAX_SERIES_STEPS} 單）`}
             </button>
 
             {error && <div className="banner error">{error}</div>}

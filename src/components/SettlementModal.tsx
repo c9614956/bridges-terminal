@@ -213,34 +213,45 @@ export function SettlementModal({
           </div>
 
           <div className="settlement-counter-eyebrow">
-            {isCounting ? 'RECEIVING LIKES...' : 'LIKES RECEIVED'}
+            {isCounting ? 'TOTAL LIKES UPDATING...' : 'NEW TOTAL LIKES'}
           </div>
           <div
             id="settlement-likes-counter"
             className={`settlement-likes-number ${!isCounting ? 'settled' : ''}`}
           >
             <ThumbsUp size={32} />
-            <span>+{displayAwarded.toLocaleString()}</span>
+            <span>{displayGrandTotal.toLocaleString()}</span>
           </div>
 
           <div className="settlement-breakdown">
-            <span>基本獎勵 +{settlement.baseLikes.toLocaleString()}</span>
-            <span>·</span>
-            <span style={{ color: settlement.bonusLikes > 0 ? 'var(--accent-emerald)' : undefined }}>
-              額外獎勵 +{settlement.bonusLikes.toLocaleString()}
+            <span style={{ color: 'var(--accent-cyan)', fontWeight: 700 }}>
+              本次 +{displayAwarded.toLocaleString()} 讚
             </span>
+            <span>·</span>
+            <span>結算前 {settlement.previousTotalLikes.toLocaleString()} 讚</span>
           </div>
           {settlement.bonusSummary && (
             <div className="settlement-bonus-note">{settlement.bonusSummary}</div>
+          )}
+          {settlement.seriesBonusLikes > 0 && settlement.seriesBonusSummary && (
+            <div className="settlement-bonus-note" style={{ color: 'var(--accent-cyan)', marginTop: 4 }}>
+              🏆 {settlement.seriesBonusSummary}
+            </div>
           )}
         </div>
 
         <div className="settlement-total-bar">
           <span style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
-            個人累計總讚數
+            本次訂單獲得（基本 + 額外{settlement.seriesBonusLikes > 0 ? ' + 系列獎勵' : ''}）
           </span>
-          <span className="mono" style={{ fontSize: 18, fontWeight: 700, color: 'var(--accent-amber)' }}>
-            {displayGrandTotal.toLocaleString()} 讚
+          <span
+            id="settlement-formula-breakdown"
+            className="mono"
+            style={{ fontSize: 16, fontWeight: 700, color: 'var(--accent-amber)' }}
+          >
+            {settlement.seriesBonusLikes > 0
+              ? `${settlement.baseLikes.toLocaleString()} + ${settlement.orderBonusLikes.toLocaleString()} + ${settlement.seriesBonusLikes.toLocaleString()} = ${settlement.totalLikes.toLocaleString()} 讚`
+              : `${settlement.baseLikes.toLocaleString()} + ${settlement.orderBonusLikes.toLocaleString()} = ${settlement.totalLikes.toLocaleString()} 讚`}
           </span>
         </div>
 

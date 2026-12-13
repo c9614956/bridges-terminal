@@ -6,6 +6,7 @@ import {
   Layers,
   Sparkles,
   Tag,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,7 +24,7 @@ import type {
   UpdateOrderInput,
 } from '../types/domain';
 import { BONUS_MODE_LABELS, DIFFICULTY_LEVELS } from '../lib/constants';
-import { evaluateBonusLikes } from '../lib/orderEngine';
+import { computeDecayZeroDays, evaluateBonusLikes } from '../lib/orderEngine';
 import {
   buildTaiwanDeadlineIso,
   buildTaiwanStartOfDayIso,
@@ -48,6 +49,7 @@ interface CreateOrderModalProps {
   onClose: () => void;
   onSubmit: (input: CreateOrderInput) => Promise<void>;
   onUpdate?: (orderId: string, input: UpdateOrderInput) => Promise<void>;
+  onDelete?: (orderId: string) => Promise<void>;
   onAppendSeriesStep?: (
     seriesId: string,
     step: CreateSeriesStepInput,
@@ -77,6 +79,7 @@ export function CreateOrderModal({
   onClose,
   onSubmit,
   onUpdate,
+  onDelete,
   onAppendSeriesStep,
   onUploadAttachment,
   onDeleteAttachmentFile,
@@ -175,9 +178,24 @@ export function CreateOrderModal({
   const [renderNowIso] = useState(() => new Date().toISOString());
 
   const [submitting, setSubmitting] = useState(false);
+  const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [bootstrapping, setBootstrapping] = useState(false);
   const [showTypeDrawer, setShowTypeDrawer] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  async function handleDeleteConfirm() {
+    if (!editingOrder || !onDelete) return;
+    setError(null);
+    setDeleting(true);
+    try {
+      await onDelete(editingOrder.id);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '刪除訂單失敗');
+      setDeleting(false);
+    }
+  }
 
   const effectivePersonaId =
     targetSeries?.personaId ?? (personaId || personas[0]?.id || '');
@@ -907,9 +925,22 @@ export function CreateOrderModal({
                     </div>
                   </div>
                   <div className="mono" style={{ fontSize: 12, color: 'var(--accent-emerald)', marginTop: 8 }}>
-                    規則預覽：第 1 天 +{parsedPreviewInitial}、第 2 天 +
-                    {Math.max(0, parsedPreviewInitial - parsedPreviewDecay)}、第 3 天 +
-                    {Math.max(0, parsedPreviewInitial - parsedPreviewDecay * 2)}（最低歸 0，不扣基本讚）
+                    {(() => {
+                      const zeroDays = computeDecayZeroDays(
+                        parsedPreviewInitial,
+                        parsedPreviewDecay,
+                      );
+                      return (
+                        <>
+                          規則預覽：第 1 天 +{parsedPreviewInitial}、第 2 天 +
+                          {Math.max(0, parsedPreviewInitial - parsedPreviewDecay)}、第 3 天 +
+                          {Math.max(0, parsedPreviewInitial - parsedPreviewDecay * 2)}
+                          {zeroDays !== null
+                            ? `｜預計釋出第 ${zeroDays + 1} 天起歸 0（滿 ${zeroDays} 天，不扣基本讚）`
+                            : '（不會自動歸 0，不扣基本讚）'}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               )}
@@ -996,35 +1027,79 @@ export function CreateOrderModal({
                       setReleaseNextOnFailOrExpire(e.target.checked)
                     }
                   />
-                  <span>若此單失敗或過期，仍自動釋出系列下一單</span>
+                  <span>若此單失敗、取消或過期，仍自動釋出系列下一單</span>
                 </label>
               </div>
             )}
 
             {error && <div className="banner error">{error}</div>}
 
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, marginTop: 4 }}>
-              <button type="button" className="btn btn-ghost" onClick={onClose}>
-                取消
-              </button>
-              <button
-                type="submit"
-                id="submit-create-order-btn"
-                className="btn btn-primary"
-                disabled={submitting || uploadingAttachment}
-              >
-                {submitting
-                  ? isEditing
-                    ? '儲存修改中...'
-                    : isAppendingToSeries
-                      ? '追加處理中...'
-                      : '開單處理中...'
-                  : isEditing
-                    ? '儲存訂單修改'
-                    : isAppendingToSeries
-                      ? '追加至系列'
-                      : '確認發出訂單'}
-              </button>
+            {isEditing && editingOrder && onDelete && deleteConfirmOpen && (
+              <div className="banner error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <span>
+                  確定要永久刪除 <strong>{editingOrder.orderCode}</strong> 嗎？此動作無法復原。
+                </span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={deleting}
+                    onClick={() => setDeleteConfirmOpen(false)}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    id="btn-confirm-delete-order"
+                    className="btn btn-danger btn-sm"
+                    disabled={deleting}
+                    onClick={handleDeleteConfirm}
+                  >
+                    <Trash2 size={13} />
+                    {deleting ? '刪除中...' : '確認永久刪除'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 4, flexWrap: 'wrap' }}>
+              <div>
+                {isEditing && editingOrder && onDelete && !deleteConfirmOpen && (
+                  <button
+                    type="button"
+                    id="btn-delete-order"
+                    className="btn btn-danger btn-sm"
+                    disabled={submitting || uploadingAttachment}
+                    onClick={() => setDeleteConfirmOpen(true)}
+                  >
+                    <Trash2 size={14} />
+                    刪除訂單
+                  </button>
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 10 }}>
+                <button type="button" className="btn btn-ghost" onClick={onClose}>
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  id="submit-create-order-btn"
+                  className="btn btn-primary"
+                  disabled={submitting || uploadingAttachment}
+                >
+                  {submitting
+                    ? isEditing
+                      ? '儲存修改中...'
+                      : isAppendingToSeries
+                        ? '追加處理中...'
+                        : '開單處理中...'
+                    : isEditing
+                      ? '儲存訂單修改'
+                      : isAppendingToSeries
+                        ? '追加至系列'
+                        : '確認發出訂單'}
+                </button>
+              </div>
             </div>
           </form>
         )}

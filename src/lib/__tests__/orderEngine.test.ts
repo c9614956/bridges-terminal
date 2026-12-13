@@ -2,8 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   acceptOrder,
   buildCloneDraft,
+  cancelOrder,
   completeOrder,
+  computeDecayZeroDays,
   computePersonaStats,
+  computeSeriesCompletionBonus,
   computeSeriesSummary,
   createAppendedSeriesOrder,
   createOrderRecord,
@@ -12,9 +15,13 @@ import {
   failOrderManually,
   getBaseLikesForDifficulty,
   markOrderAcceptedRead,
+  markOrderRead,
+  pauseOrder,
   reconcileOverdueOrders,
   releaseOrderNow,
   reopenCompletedOrder,
+  restoreFailedOrCancelledOrder,
+  resumePausedOrder,
   returnOrderToAvailable,
   sortOrders,
   updateOrderRecord,
@@ -453,12 +460,15 @@ describe('Sorting & Persona Statistics', () => {
     bonusDecayPerDay: 0,
     awardedBaseLikes: 0,
     awardedBonusLikes: 0,
+    seriesBonusLikes: 0,
     seriesId: null,
     seriesPosition: null,
     releaseNextOnFailOrExpire: false,
     recurringRuleId: null,
+    recurringOccurrenceDate: null,
     clonedFromOrderId: null,
     currentVersion: 1,
+    availableUnread: false,
     acceptedUnread: false,
     ...partial,
   });
@@ -520,6 +530,7 @@ describe('Sorting & Persona Statistics', () => {
         personaId: 'p1',
         baseLikes: 100,
         bonusLikes: 20,
+        seriesBonusLikes: 0,
         totalLikes: 120,
         awardedAt: '2026-12-10T00:00:00Z',
       },
@@ -936,5 +947,207 @@ describe('Wave 2: Reopen Completed Orders & Series Orders Engine', () => {
     const rec = reconcileOverdueOrders([timedAuto], new Date('2026-12-13T01:00:00+08:00'));
     expect(rec.orders[0].status).toBe('failed');
     expect(rec.orders[0].acceptedUnread).toBe(false);
+    expect(rec.orders[0].availableUnread).toBe(false);
   });
 });
+
+describe('Wave 3: Weighted Series Bonus, Decay-Zero, Paused/Cancelled & Unread', () => {
+  const baseNow = new Date('2026-12-10T10:00:00+08:00');
+
+  it('computes decay-zero calendar days accurately', () => {
+    expect(computeDecayZeroDays(100, 20)).toBe(5);
+    expect(computeDecayZeroDays(50, 20)).toBe(3);
+    expect(computeDecayZeroDays(50, 0)).toBeNull();
+    expect(computeDecayZeroDays(0, 10)).toBeNull();
+  });
+
+  it('computes difficulty-weighted series completion bonus matching exact user formula (600/15 = 40%)', () => {
+    const { series, orders } = createSeriesRecords(
+      {
+        personaId: 'p1',
+        title: '加權獎金系列測試',
+        description: '',
+        completionBonusBase: 200,
+        completionBonusScaled: 500,
+        steps: [
+          // Step 1: LV5, max bonus 50 -> earned 25 (50%)
+          {
+            orderTypeId: 't1',
+            title: '步驟一（LV5，額外50）',
+            description: '',
+            difficulty: 5,
+            isTimed: false,
+            autoAccept: false,
+            bonusMode: 'decay_from_release',
+            bonusInitial: 50,
+            bonusDecayPerDay: 25,
+            releaseNextOnFailOrExpire: false,
+          },
+          // Step 2: LV2, max bonus 20 -> earned 15 (75%)
+          {
+            orderTypeId: 't1',
+            title: '步驟二（LV2，額外20）',
+            description: '',
+            difficulty: 2,
+            isTimed: false,
+            autoAccept: false,
+            bonusMode: 'decay_from_release',
+            bonusInitial: 20,
+            bonusDecayPerDay: 5,
+            releaseNextOnFailOrExpire: false,
+          },
+          // Step 3: LV8, max bonus 200 -> earned 50 (25%)
+          {
+            orderTypeId: 't1',
+            title: '步驟三（LV8，額外200）',
+            description: '',
+            difficulty: 8,
+            isTimed: false,
+            autoAccept: false,
+            bonusMode: 'decay_from_release',
+            bonusInitial: 200,
+            bonusDecayPerDay: 50,
+            releaseNextOnFailOrExpire: false,
+          },
+          // Step 4: No extra bonus -> ignored in weight denominator
+          {
+            orderTypeId: 't1',
+            title: '步驟四（無額外讚）',
+            description: '',
+            difficulty: 9,
+            isTimed: false,
+            autoAccept: false,
+            releaseNextOnFailOrExpire: false,
+          },
+        ],
+      },
+      1,
+      baseNow,
+    );
+
+    const simulatedOrders: Order[] = orders.map((o, idx) => ({
+      ...o,
+      status: 'completed',
+      awardedBaseLikes: o.baseLikes,
+      awardedBonusLikes: idx === 0 ? 25 : idx === 1 ? 15 : idx === 2 ? 50 : 0,
+    }));
+
+    const res = computeSeriesCompletionBonus(series, simulatedOrders);
+    expect(res.hasBonusSteps).toBe(true);
+    expect(res.eligibleOrderCount).toBe(3);
+    expect(res.totalDifficultyWeight).toBe(15);
+    expect(res.weightedRatio).toBeCloseTo(0.4, 6);
+    expect(res.basePart).toBe(200);
+    expect(res.scaledPart).toBe(200); // 500 * 0.4
+    expect(res.totalSeriesBonus).toBe(400);
+    expect(res.summary).toContain('40%');
+  });
+
+  it('enforces MAX_SERIES_STEPS (20) limit on creation and append', () => {
+    const twentySteps = Array.from({ length: 20 }, (_, i) => ({
+      orderTypeId: 't1',
+      title: `步驟 ${i + 1}`,
+      description: '',
+      difficulty: 2,
+      isTimed: false,
+      autoAccept: false,
+      releaseNextOnFailOrExpire: false,
+    }));
+    const { series, orders } = createSeriesRecords(
+      { personaId: 'p1', title: '二十步系列', description: '', steps: twentySteps },
+      1,
+      baseNow,
+    );
+    expect(orders).toHaveLength(20);
+    expect(() =>
+      createAppendedSeriesOrder(
+        series,
+        orders,
+        {
+          orderTypeId: 't1',
+          title: '第二十一步',
+          description: '',
+          difficulty: 2,
+          isTimed: false,
+          autoAccept: false,
+          releaseNextOnFailOrExpire: false,
+        },
+        21,
+        baseNow,
+      ),
+    ).toThrow(/20/);
+
+    expect(() =>
+      createSeriesRecords(
+        {
+          personaId: 'p1',
+          title: '超過二十步',
+          description: '',
+          steps: [...twentySteps, { ...twentySteps[0], title: '21' }],
+        },
+        1,
+        baseNow,
+      ),
+    ).toThrow(/20/);
+  });
+
+  it('handles pause/resume, cancel/restore, availableUnread, and markOrderRead', () => {
+    const available = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: '待承接未讀測試',
+        description: '',
+        difficulty: 3,
+        isTimed: true,
+        autoAccept: false,
+        deadlineDate: '2026-12-15',
+      },
+      10,
+      baseNow,
+    );
+    expect(available.availableUnread).toBe(true);
+    const readAvail = markOrderRead(available);
+    expect(readAvail.availableUnread).toBe(false);
+
+    const paused = pauseOrder(readAvail);
+    expect(paused.status).toBe('paused');
+    expect(paused.availableUnread).toBe(false);
+
+    const resumed = resumePausedOrder(paused, baseNow);
+    expect(resumed.status).toBe('available');
+    expect(resumed.availableUnread).toBe(true);
+
+    // Re-pause then cancel and restore -> available with unread
+    const pausedAgain = pauseOrder(markOrderRead(resumed));
+    const cancelled = cancelOrder(pausedAgain, baseNow);
+    expect(cancelled.status).toBe('cancelled');
+    expect(cancelled.endedAt).toBe(baseNow.toISOString());
+
+    const restoredFromCancel = restoreFailedOrCancelledOrder(
+      cancelled,
+      new Date('2026-12-11T10:00:00+08:00'),
+    );
+    expect(restoredFromCancel.status).toBe('available');
+    expect(restoredFromCancel.availableUnread).toBe(true);
+    expect(restoredFromCancel.endedAt).toBeNull();
+
+    // Fail manually and restore back to accepted
+    const accepted = acceptOrder(restoredFromCancel, baseNow);
+    const failed = failOrderManually(accepted, baseNow);
+    expect(failed.status).toBe('failed');
+    const restoredFromFail = restoreFailedOrCancelledOrder(
+      failed,
+      new Date('2026-12-11T11:00:00+08:00'),
+    );
+    expect(restoredFromFail.status).toBe('accepted');
+    expect(restoredFromFail.acceptedUnread).toBe(true);
+    expect(restoredFromFail.endedAt).toBeNull();
+
+    // Timed restore blocked once past deadline
+    expect(() =>
+      restoreFailedOrCancelledOrder(failed, new Date('2026-12-16T01:00:00+08:00')),
+    ).toThrow(/截止時間/);
+  });
+});
+
