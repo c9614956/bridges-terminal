@@ -241,27 +241,27 @@ export function SidebarNav({
             );
           })}
         </nav>
-
-        <div className="sidebar-spacer" />
-
-        <button
-          type="button"
-          id="btn-toggle-sound"
-          className="btn btn-ghost btn-sm btn-full"
-          style={{ justifyContent: 'flex-start', marginBottom: 8 }}
-          onClick={onToggleMute}
-        >
-          {soundMuted ? <VolumeX size={15} /> : <Volume2 size={15} />}
-          <span>{soundMuted ? '終端機音效：已靜音' : '終端機音效：開啟'}</span>
-        </button>
-
-        <div className="sync-badge" id="sync-mode-indicator">
-          <span className={`sync-dot ${mode === 'supabase' ? 'online' : 'local'}`} />
-          <span>
-            {mode === 'supabase' ? 'Supabase 雲端同步中' : '本機預覽模式 (Local)'}
-          </span>
-        </div>
       </aside>
+
+      {/* Desktop Top-Right Sound Icon Toggle */}
+      <button
+        type="button"
+        id="btn-toggle-sound"
+        className={`floating-sound-btn ${soundMuted ? 'is-muted' : ''}`}
+        aria-label={soundMuted ? '開啟終端機音效' : '靜音終端機音效'}
+        title={soundMuted ? '終端機音效已靜音（點擊開啟）' : '終端機音效開啟中（點擊靜音）'}
+        onClick={onToggleMute}
+      >
+        {soundMuted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+      </button>
+
+      {/* Desktop Bottom-Right Sync Status */}
+      <div className="floating-sync-badge sync-badge" id="sync-mode-indicator">
+        <span className={`sync-dot ${mode === 'supabase' ? 'online' : 'local'}`} />
+        <span>
+          {mode === 'supabase' ? 'Supabase 雲端同步中' : '本機預覽模式 (Local)'}
+        </span>
+      </div>
 
       {/* Mobile Bottom Tab Bar */}
       <nav className="mobile-bottombar" aria-label="行動導覽列">

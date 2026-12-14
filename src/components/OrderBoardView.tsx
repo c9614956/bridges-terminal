@@ -66,6 +66,7 @@ import {
 import { AuroraBackdrop } from './AuroraBackdrop';
 import { CircuitBackdrop } from './CircuitBackdrop';
 import { HoverImageTrigger } from './ImageZoomPreview';
+import { OrderFireflyCanvas } from './OrderFireflyCanvas';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
 import { SeriesWaveCanvas, type SeriesWaveTier } from './SeriesWaveCanvas';
@@ -1158,6 +1159,16 @@ export function OrderBoardView({
     return { tier: 'white', waveCount: 4 };
   }
 
+  function getTimedBreathDurationSec(deadlineAt: string | null | undefined): string {
+    if (!deadlineAt) return '2.5s';
+    const remainingMs = new Date(deadlineAt).getTime() - now.getTime();
+    const remainingHours = remainingMs / (1000 * 60 * 60);
+    if (remainingHours <= 24) return '1s';
+    if (remainingHours <= 48) return '1.5s';
+    if (remainingHours <= 72) return '2s';
+    return '2.5s';
+  }
+
   function renderCompactOrderSlot(order: Order) {
     const orderType = typeById.get(order.orderTypeId);
     const orderSeriesSummary = order.seriesId
@@ -1197,9 +1208,28 @@ export function OrderBoardView({
               tier={seriesWave.tier}
               waveCount={seriesWave.waveCount}
             />
-          ) : order.isTimed ? (
-            <span className="compact-timed-red-glow" aria-hidden="true" />
-          ) : null}
+          ) : (
+            <>
+              {order.isTimed && (
+                <span
+                  className="compact-timed-red-glow"
+                  style={
+                    {
+                      '--timed-breath-duration': getTimedBreathDurationSec(
+                        order.deadlineAt,
+                      ),
+                    } as React.CSSProperties
+                  }
+                  aria-hidden="true"
+                />
+              )}
+              <OrderFireflyCanvas
+                difficulty={order.difficulty}
+                color={getDifficultyColor(order.difficulty)}
+                seedKey={order.id}
+              />
+            </>
+          )}
           {isUnread && (
             <span className="order-new-badge" aria-label="未讀新訂單">
               <span className="new-char">N</span>

@@ -33,7 +33,7 @@ export function TerminalProfileCard({
   const [photoHidden, setPhotoHidden] = useState(loadAvatarHidden);
 
   const isAdmin = terminalMode === 'admin';
-  const roleLabel = isAdmin ? '訂單管理員' : 'BRIDGES 外送員';
+  const roleLabel = isAdmin ? '訂單管理員' : '訂單外送員';
   const uploadHint = isAdmin ? '上傳管理員照片' : '上傳外送員照片';
 
   function handleToggleVisibility() {
