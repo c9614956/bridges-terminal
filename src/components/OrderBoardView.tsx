@@ -62,12 +62,29 @@ import {
   playOrderCollapseSound,
   playOrderExpandSound,
 } from '../lib/soundEffects';
+import { AuroraBackdrop } from './AuroraBackdrop';
 import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
 import { SeriesWaveCanvas, type SeriesWaveTier } from './SeriesWaveCanvas';
 
 const SORT_PREF_STORAGE_KEY = 'bridges_terminal_sort_pref_v1';
+const ADMIN_READ_STORAGE_KEY = 'bridges_terminal_admin_read_v1';
+
+function loadAdminReadMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(ADMIN_READ_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, string>;
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return {};
+}
 const VALID_SORT_FIELDS: readonly SortField[] = [
   'createdAt',
   'endTime',
@@ -199,7 +216,40 @@ export function OrderBoardView({
   const [seriesListOpen, setSeriesListOpen] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [closingOrderId, setClosingOrderId] = useState<string | null>(null);
+  const [adminReadMap, setAdminReadMap] = useState<Record<string, string>>(loadAdminReadMap);
   const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ADMIN_READ_STORAGE_KEY, JSON.stringify(adminReadMap));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [adminReadMap]);
+
+  function isOrderUnreadForMode(order: Order): boolean {
+    if (order.deletedAt) return false;
+    if (isAdmin) {
+      if (order.status !== 'available' && order.status !== 'accepted') return false;
+      return adminReadMap[order.id] !== order.status;
+    }
+    return (
+      (order.status === 'available' && order.availableUnread) ||
+      (order.status === 'accepted' && order.acceptedUnread)
+    );
+  }
+
+  function markOrderReadForMode(order: Order): void {
+    if (!isOrderUnreadForMode(order)) return;
+    if (isAdmin) {
+      setAdminReadMap((prev) => ({
+        ...prev,
+        [order.id]: order.status,
+      }));
+    } else {
+      onMarkOrderRead(order.id);
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -281,18 +331,24 @@ export function OrderBoardView({
 
   const unreadAvailableCount = useMemo(
     () =>
-      orders.filter(
-        (order) => !order.deletedAt && order.status === 'available' && order.availableUnread,
-      ).length,
-    [orders],
+      orders.filter((order) => {
+        if (order.deletedAt || order.status !== 'available') return false;
+        return isAdmin
+          ? adminReadMap[order.id] !== 'available'
+          : order.availableUnread;
+      }).length,
+    [orders, isAdmin, adminReadMap],
   );
 
   const unreadAcceptedCount = useMemo(
     () =>
-      orders.filter(
-        (order) => !order.deletedAt && order.status === 'accepted' && order.acceptedUnread,
-      ).length,
-    [orders],
+      orders.filter((order) => {
+        if (order.deletedAt || order.status !== 'accepted') return false;
+        return isAdmin
+          ? adminReadMap[order.id] !== 'accepted'
+          : order.acceptedUnread;
+      }).length,
+    [orders, isAdmin, adminReadMap],
   );
 
   const pausedReminderCount = tabCounts.paused + pausedRecurringRules.length;
@@ -401,12 +457,7 @@ export function OrderBoardView({
   }
 
   function handleToggleSelectOrder(order: Order) {
-    if (
-      (order.status === 'available' && order.availableUnread) ||
-      (order.status === 'accepted' && order.acceptedUnread)
-    ) {
-      onMarkOrderRead(order.id);
-    }
+    markOrderReadForMode(order);
     if (selectedOrderId === order.id) {
       triggerCloseOrder(order.id);
       return;
@@ -499,9 +550,7 @@ export function OrderBoardView({
           ? formatTaiwanDateTime(order.deadlineAt)
           : '無限時';
 
-    const isUnread =
-      (order.status === 'available' && order.availableUnread) ||
-      (order.status === 'accepted' && order.acceptedUnread);
+    const isUnread = isOrderUnreadForMode(order);
 
     return (
       <article
@@ -521,13 +570,15 @@ export function OrderBoardView({
           inlineMobile
             ? () => triggerCloseOrder(order.id)
             : isUnread
-              ? () => onMarkOrderRead(order.id)
+              ? () => markOrderReadForMode(order)
               : undefined
         }
       >
         {isUnread && (
           <span className="order-new-badge" aria-label="未讀新訂單">
-            NEW
+            <span className="new-char">N</span>
+            <span className="new-char">E</span>
+            <span className="new-char">W</span>
           </span>
         )}
         <div className="order-card-top">
@@ -959,9 +1010,7 @@ export function OrderBoardView({
     const isSelected = selectedOrder?.id === order.id;
     const isClosingInline = closingOrder?.id === order.id;
     const showInlineDetail = isSelected || isClosingInline;
-    const isUnread =
-      (order.status === 'available' && order.availableUnread) ||
-      (order.status === 'accepted' && order.acceptedUnread);
+    const isUnread = isOrderUnreadForMode(order);
     const closedBandClass =
       activeStatus === 'closed' ? ` closed-band-${order.status}` : '';
 
@@ -992,7 +1041,9 @@ export function OrderBoardView({
           )}
           {isUnread && (
             <span className="order-new-badge" aria-label="未讀新訂單">
-              NEW
+              <span className="new-char">N</span>
+              <span className="new-char">E</span>
+              <span className="new-char">W</span>
             </span>
           )}
           <span
@@ -1055,7 +1106,8 @@ export function OrderBoardView({
   }
 
   return (
-    <section aria-labelledby="board-heading">
+    <section aria-labelledby="board-heading" style={{ position: 'relative', zIndex: 1 }}>
+      <AuroraBackdrop activeStatus={activeStatus} />
       {!isAdmin ? (
         <div className="page-header">
           <div>
@@ -1170,9 +1222,9 @@ export function OrderBoardView({
               type="button"
               role="tab"
               aria-selected={activeStatus === statusKey}
-              className={`status-tab ${activeStatus === statusKey ? 'active' : ''}${
-                statusKey === 'deleted' ? ' status-tab-trash' : ''
-              }`}
+              className={`status-tab status-tab-${statusKey} ${
+                activeStatus === statusKey ? 'active' : ''
+              }${statusKey === 'deleted' ? ' status-tab-trash' : ''}`}
               onClick={() => {
                 setActiveStatus(statusKey);
                 setSelectedOrderId(null);

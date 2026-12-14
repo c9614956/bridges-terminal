@@ -3336,13 +3336,124 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ps-wave-1,
-  .ps-wave-2,
-  .ps-wave-3,
-  .ps-wave-4 {
+  .order-new-badge .new-char {
     animation: none;
   }
 }
+
+/* ==========================================================================
+   NEW Badge Stadium-Wave Animation (0.5s wave + 1.0s rest = 1.5s cycle)
+   ========================================================================== */
+
+.order-new-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5px;
+}
+
+.order-new-badge .new-char {
+  display: inline-block;
+  animation: newStadiumWave 1.5s ease-in-out infinite;
+  will-change: transform;
+}
+
+.order-new-badge .new-char:nth-child(1) {
+  animation-delay: 0s;
+}
+
+.order-new-badge .new-char:nth-child(2) {
+  animation-delay: 0.08s;
+}
+
+.order-new-badge .new-char:nth-child(3) {
+  animation-delay: 0.16s;
+}
+
+@keyframes newStadiumWave {
+  0% {
+    transform: translateY(0);
+  }
+  11% {
+    transform: translateY(-3.5px);
+  }
+  22% {
+    transform: translateY(0);
+  }
+  100% {
+    transform: translateY(0);
+  }
+}
+
+/* ==========================================================================
+   Active Status Tab Color Coding (Blue / Orange / Green / Gray)
+   ========================================================================== */
+
+.status-tab {
+  transition: background-color 0.25s ease, border-color 0.25s ease, color 0.25s ease,
+    box-shadow 0.25s ease;
+}
+
+.status-tab.status-tab-available.active {
+  background-color: rgba(94, 184, 204, 0.2);
+  border-color: #5eb8cc;
+  color: #e4f6fa;
+  box-shadow: 0 0 12px rgba(94, 184, 204, 0.2);
+}
+
+.status-tab.status-tab-accepted.active {
+  background-color: rgba(217, 149, 67, 0.22);
+  border-color: #d99543;
+  color: #fdf0df;
+  box-shadow: 0 0 12px rgba(217, 149, 67, 0.22);
+}
+
+.status-tab.status-tab-completed.active {
+  background-color: rgba(78, 168, 133, 0.22);
+  border-color: #4ea885;
+  color: #e2f7ee;
+  box-shadow: 0 0 12px rgba(78, 168, 133, 0.22);
+}
+
+.status-tab.status-tab-closed.active {
+  background-color: rgba(139, 156, 176, 0.22);
+  border-color: #8b9cb0;
+  color: #edf2f7;
+  box-shadow: 0 0 12px rgba(139, 156, 176, 0.18);
+}
+
+.status-tab.status-tab-paused.active {
+  background-color: rgba(212, 155, 75, 0.2);
+  border-color: #d49b4b;
+  color: #fcf1df;
+}
+
+.status-tab.status-tab-scheduled.active {
+  background-color: rgba(108, 150, 199, 0.2);
+  border-color: #6c96c7;
+  color: #e6f0fa;
+}
+
+/* ==========================================================================
+   Bottom Aurora Ambient Backdrop
+   ========================================================================== */
+
+.aurora-backdrop {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 220px;
+  pointer-events: none;
+  z-index: 0;
+  overflow: hidden;
+}
+
+.aurora-backdrop-canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
 
 
 

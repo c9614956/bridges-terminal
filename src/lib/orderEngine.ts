@@ -977,7 +977,7 @@ export function returnOrderToAvailable(order: Order): Order {
     ...order,
     status: 'available',
     acceptedAt: null,
-    availableUnread: false,
+    availableUnread: true,
     acceptedUnread: false,
   };
 }
