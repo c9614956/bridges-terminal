@@ -511,7 +511,7 @@ button {
   gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 9px 14px;
+  padding: 4px 14px;
   background-color: #282b30;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
@@ -3650,6 +3650,128 @@ button {
     filter: brightness(1);
   }
 }
+
+/* ==========================================================================
+   Sticky Right Detail Pane (Follows Scroll on Long Lists)
+   ========================================================================== */
+
+.order-desktop-detail-pane {
+  position: sticky;
+  top: 20px;
+  align-self: start;
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* ==========================================================================
+   Minimal Borderless Filter & Sort Toolbar (Left-Aligned + Vertical Divider)
+   ========================================================================== */
+
+.toolbar.toolbar-minimal {
+  background: transparent;
+  border: none;
+  padding: 2px 0 6px;
+  margin-bottom: 12px;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+}
+
+.toolbar.toolbar-minimal .toolbar-group {
+  gap: 6px;
+}
+
+.toolbar.toolbar-minimal .toolbar-label {
+  font-size: 11px;
+  color: #6f7c8a;
+  letter-spacing: 0.04em;
+}
+
+.toolbar-compact-select {
+  height: 29px;
+  padding: 2px 24px 2px 8px;
+  font-size: 12px;
+  color: #8f9ca8;
+  max-width: 128px;
+  background-color: rgba(18, 24, 33, 0.72);
+  border-color: rgba(206, 218, 232, 0.12);
+}
+
+.toolbar-compact-select:hover,
+.toolbar-compact-select:focus {
+  color: var(--text-primary);
+}
+
+.toolbar-compact-btn {
+  height: 29px;
+  padding: 0 9px;
+  font-size: 12px;
+  color: #8f9ca8;
+  border-color: rgba(206, 218, 232, 0.12);
+  background-color: rgba(18, 24, 33, 0.72);
+}
+
+.toolbar-compact-btn:hover {
+  color: var(--text-primary);
+}
+
+.toolbar.toolbar-minimal .toolbar-search-input {
+  height: 29px;
+  min-width: 140px;
+  max-width: 165px;
+  font-size: 12px;
+  color: #8f9ca8;
+}
+
+.toolbar-divider {
+  display: inline-block;
+  width: 1px;
+  height: 18px;
+  background-color: rgba(206, 218, 232, 0.18);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+/* ==========================================================================
+   Active Status Tab Count Badge Matches Tab Color
+   ========================================================================== */
+
+.status-tab.status-tab-available.active .tab-count {
+  color: #7ad3e6;
+  background-color: rgba(94, 184, 204, 0.22);
+}
+
+.status-tab.status-tab-accepted.active .tab-count {
+  color: #f0b165;
+  background-color: rgba(217, 149, 67, 0.24);
+}
+
+.status-tab.status-tab-completed.active .tab-count {
+  color: #6fd1aa;
+  background-color: rgba(78, 168, 133, 0.24);
+}
+
+.status-tab.status-tab-closed.active .tab-count {
+  color: #b7c6d6;
+  background-color: rgba(139, 156, 176, 0.24);
+}
+
+.status-tab.status-tab-paused.active .tab-count {
+  color: #e8b66b;
+  background-color: rgba(212, 155, 75, 0.22);
+}
+
+.status-tab.status-tab-scheduled.active .tab-count {
+  color: #93b8e3;
+  background-color: rgba(108, 150, 199, 0.22);
+}
+
+.status-tab.status-tab-deleted.active .tab-count {
+  color: #eb9393;
+  background-color: rgba(207, 106, 106, 0.24);
+}
+
 
 
 

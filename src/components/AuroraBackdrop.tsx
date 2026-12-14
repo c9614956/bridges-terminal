@@ -113,8 +113,8 @@ export function AuroraBackdrop({ activeStatus }: AuroraBackdropProps) {
       lastMs = nowMs;
       const t = nowMs * 0.001;
 
-      // Exponential smoothing with tau = 0.65s -> reaches ~95% of target in ~2.0s without ever jumping
-      const blend = reducedMotion ? 1 : 1 - Math.exp(-dt / 0.65);
+      // Exponential smoothing with tau = 0.48s -> reaches ~95% of target in ~1.5s without ever jumping
+      const blend = reducedMotion ? 1 : 1 - Math.exp(-dt / 0.48);
       const cur = currentColorRef.current;
       const tgt = targetColorRef.current;
       cur[0] += (tgt[0] - cur[0]) * blend;

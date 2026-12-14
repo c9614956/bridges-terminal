@@ -241,6 +241,7 @@ export function OrderBoardView({
   const [activeStatus, setActiveStatus] = useState<BoardTabStatus>('available');
   const [showFutureOrders, setShowFutureOrders] = useState(isAdmin);
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterUnitId, setFilterUnitId] = useState<string>('all');
   const [filterPersonaId, setFilterPersonaId] = useState<string>('all');
   const [filterTypeId, setFilterTypeId] = useState<string>('all');
   const [sortPref, setSortPref] = useState(loadSavedSortPreference);
@@ -457,6 +458,11 @@ export function OrderBoardView({
 
   const pausedReminderCount = tabCounts.paused + pausedRecurringRules.length;
 
+  const filteredPersonasForUnit = useMemo(() => {
+    if (filterUnitId === 'all') return personas;
+    return personas.filter((p) => p.unitId === filterUnitId);
+  }, [personas, filterUnitId]);
+
   const displayedOrders = useMemo(() => {
     const normalizedQuery = searchQuery.trim().toLowerCase();
     const filtered = orders.filter((order) => {
@@ -469,6 +475,10 @@ export function OrderBoardView({
         } else if (order.status !== activeStatus) {
           return false;
         }
+      }
+      if (filterUnitId !== 'all') {
+        const persona = personaById.get(order.personaId);
+        if (!persona || persona.unitId !== filterUnitId) return false;
       }
       if (filterPersonaId !== 'all' && order.personaId !== filterPersonaId) {
         return false;
@@ -488,12 +498,14 @@ export function OrderBoardView({
   }, [
     orders,
     activeStatus,
+    filterUnitId,
     filterPersonaId,
     filterTypeId,
     searchQuery,
     sortBy,
     sortDirection,
     personas,
+    personaById,
     units,
   ]);
 
@@ -1413,17 +1425,17 @@ export function OrderBoardView({
         })}
       </div>
 
-      {/* Filter & Sort Toolbar */}
-      <div className="toolbar">
+      {/* Filter & Sort Toolbar (Borderless, Left-aligned with Center Divider) */}
+      <div className="toolbar toolbar-minimal">
         <div className="toolbar-group">
           {isAdmin && (
             <div className="toolbar-search-wrap">
-              <Search size={14} className="toolbar-search-icon" />
+              <Search size={13} className="toolbar-search-icon" />
               <input
                 id="admin-order-search-input"
                 type="search"
                 className="input-control toolbar-search-input"
-                placeholder="搜尋編號、標題或內容..."
+                placeholder="搜尋..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
               />
@@ -1432,32 +1444,54 @@ export function OrderBoardView({
 
           <span className="toolbar-label">篩選</span>
           <select
+            id="filter-unit-select"
+            aria-label="依單位篩選"
+            className="select-control toolbar-compact-select"
+            value={filterUnitId}
+            onChange={(e) => {
+              const nextUnitId = e.target.value;
+              setFilterUnitId(nextUnitId);
+              if (nextUnitId !== 'all' && filterPersonaId !== 'all') {
+                const currentPersona = personaById.get(filterPersonaId);
+                if (!currentPersona || currentPersona.unitId !== nextUnitId) {
+                  setFilterPersonaId('all');
+                }
+              }
+            }}
+          >
+            <option value="all">全部單位</option>
+            {units.map((unit) => (
+              <option key={unit.id} value={unit.id}>
+                {unit.name}
+              </option>
+            ))}
+          </select>
+
+          <select
             id="filter-persona-select"
-            aria-label="依分身篩選"
-            className="select-control"
+            aria-label="依角色篩選"
+            className="select-control toolbar-compact-select"
             value={filterPersonaId}
             onChange={(e) => setFilterPersonaId(e.target.value)}
           >
-            <option value="all">全部委託分身</option>
-            {personas.map((persona) => {
-              const unit = unitById.get(persona.unitId);
-              return (
-                <option key={persona.id} value={persona.id}>
-                  {persona.name}（{unit?.name ?? '未分類'}
-                  {persona.title?.trim() ? ` · ${persona.title.trim()}` : ''}）
-                </option>
-              );
-            })}
+            <option value="all">
+              {filterUnitId === 'all' ? '全部角色' : '該單位全部角色'}
+            </option>
+            {filteredPersonasForUnit.map((persona) => (
+              <option key={persona.id} value={persona.id}>
+                {persona.name}
+              </option>
+            ))}
           </select>
 
           <select
             id="filter-type-select"
             aria-label="依訂單類型篩選"
-            className="select-control"
+            className="select-control toolbar-compact-select"
             value={filterTypeId}
             onChange={(e) => setFilterTypeId(e.target.value)}
           >
-            <option value="all">全部訂單類型</option>
+            <option value="all">全部類型</option>
             {orderTypes.map((type) => (
               <option key={type.id} value={type.id}>
                 {type.name}
@@ -1469,21 +1503,23 @@ export function OrderBoardView({
             <button
               type="button"
               id="btn-manage-order-types"
-              className="btn btn-ghost btn-sm"
+              className="btn btn-ghost btn-sm toolbar-compact-btn"
               onClick={() => setTypeModalOpen(true)}
             >
-              <Tag size={14} />
-              自訂訂單類型
+              <Tag size={12} />
+              自訂類型
             </button>
           )}
         </div>
+
+        <span className="toolbar-divider" aria-hidden="true" />
 
         <div className="toolbar-group">
           <span className="toolbar-label">排序</span>
           <select
             id="sort-field-select"
             aria-label="排序欄位"
-            className="select-control"
+            className="select-control toolbar-compact-select"
             value={sortBy}
             onChange={(e) => {
               const nextField = e.target.value as SortField;
@@ -1494,7 +1530,7 @@ export function OrderBoardView({
             }}
           >
             <option value="createdAt">發出時間</option>
-            <option value="endTime">結束時間（截止 / 結算）</option>
+            <option value="endTime">結束時間</option>
             <option value="difficulty">難度等級</option>
             <option value="unit">所屬單位</option>
           </select>
@@ -1502,7 +1538,7 @@ export function OrderBoardView({
           <button
             id="sort-direction-btn"
             type="button"
-            className="btn btn-sm"
+            className="btn btn-sm toolbar-compact-btn"
             onClick={() =>
               setSortPref((prev) => ({
                 ...prev,
@@ -1513,24 +1549,24 @@ export function OrderBoardView({
             {sortBy === 'unit' ? (
               sortDirection === 'asc' ? (
                 <>
-                  <ArrowUp size={14} />
-                  A → Z（正向）
+                  <ArrowUp size={12} />
+                  A → Z
                 </>
               ) : (
                 <>
-                  <ArrowDown size={14} />
-                  Z → A（反向）
+                  <ArrowDown size={12} />
+                  Z → A
                 </>
               )
             ) : sortDirection === 'desc' ? (
               <>
-                <ArrowDown size={14} />
-                反向（高 / 新優先）
+                <ArrowDown size={12} />
+                降序
               </>
             ) : (
               <>
-                <ArrowUp size={14} />
-                正向（低 / 舊優先）
+                <ArrowUp size={12} />
+                升序
               </>
             )}
           </button>
