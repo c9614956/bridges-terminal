@@ -14,6 +14,7 @@ import type {
   SeriesSummary,
   SortDirection,
   SortField,
+  Unit,
   UpdateOrderInput,
 } from '../types/domain';
 import { DIFFICULTY_LIKES, MAX_SERIES_STEPS } from './constants';
@@ -1118,12 +1119,117 @@ export function buildCloneDraft(
   };
 }
 
+const ZHUYIN_UNIT_COLLATOR = new Intl.Collator('zh-Hant-TW-u-co-zhuyin', {
+  numeric: true,
+  sensitivity: 'base',
+});
+const ASCII_ALPHANUM_START = /^[0-9A-Za-z]/;
+export const UNASSIGNED_UNIT_KEY = '__unassigned__';
+export const UNASSIGNED_UNIT_LABEL = '未分類';
+
+export function compareUnitNamesZhuyin(a: string, b: string): number {
+  const aTrim = a.trim();
+  const bTrim = b.trim();
+  const aAscii = ASCII_ALPHANUM_START.test(aTrim);
+  const bAscii = ASCII_ALPHANUM_START.test(bTrim);
+  if (aAscii !== bAscii) {
+    return aAscii ? -1 : 1;
+  }
+  const cmp = ZHUYIN_UNIT_COLLATOR.compare(aTrim, bTrim);
+  if (cmp !== 0) {
+    return cmp;
+  }
+  return aTrim.localeCompare(bTrim);
+}
+
+export interface UnitOrderGroup {
+  unitKey: string;
+  unitName: string;
+  orders: Order[];
+}
+
+export function groupOrdersByUnit(
+  orders: Order[],
+  personas: Persona[],
+  units: Unit[],
+  direction: SortDirection,
+): UnitOrderGroup[] {
+  const personaById = new Map(personas.map((p) => [p.id, p]));
+  const unitById = new Map(units.map((u) => [u.id, u]));
+  const buckets = new Map<string, UnitOrderGroup>();
+
+  for (const order of orders) {
+    const persona = personaById.get(order.personaId);
+    const unit = persona ? unitById.get(persona.unitId) : undefined;
+    const unitKey = unit ? unit.id : UNASSIGNED_UNIT_KEY;
+    const unitName = unit ? unit.name : UNASSIGNED_UNIT_LABEL;
+
+    let group = buckets.get(unitKey);
+    if (!group) {
+      group = { unitKey, unitName, orders: [] };
+      buckets.set(unitKey, group);
+    }
+    group.orders.push(order);
+  }
+
+  for (const group of buckets.values()) {
+    group.orders.sort((a, b) => {
+      if (a.difficulty !== b.difficulty) {
+        return a.difficulty - b.difficulty;
+      }
+      const timeDiff =
+        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+      if (timeDiff !== 0) {
+        return timeDiff;
+      }
+      return a.orderCode.localeCompare(b.orderCode);
+    });
+  }
+
+  const mul = direction === 'asc' ? 1 : -1;
+  return Array.from(buckets.values()).sort((a, b) => {
+    const aUnassigned = a.unitKey === UNASSIGNED_UNIT_KEY;
+    const bUnassigned = b.unitKey === UNASSIGNED_UNIT_KEY;
+    if (aUnassigned !== bUnassigned) {
+      return aUnassigned ? 1 : -1;
+    }
+    const nameDiff = mul * compareUnitNamesZhuyin(a.unitName, b.unitName);
+    if (nameDiff !== 0) {
+      return nameDiff;
+    }
+    return a.unitKey.localeCompare(b.unitKey);
+  });
+}
+
 export function sortOrders(
   orders: Order[],
   sortBy: SortField,
   direction: SortDirection,
+  context?: { personas: Persona[]; units: Unit[] },
 ): Order[] {
   const mul = direction === 'asc' ? 1 : -1;
+
+  if (sortBy === 'unit') {
+    if (context) {
+      return groupOrdersByUnit(
+        orders,
+        context.personas,
+        context.units,
+        direction,
+      ).flatMap((group) => group.orders);
+    }
+    return [...orders].sort((a, b) => {
+      if (a.difficulty !== b.difficulty) {
+        return a.difficulty - b.difficulty;
+      }
+      const bCreated = new Date(b.createdAt).getTime();
+      const aCreated = new Date(a.createdAt).getTime();
+      if (bCreated !== aCreated) {
+        return bCreated - aCreated;
+      }
+      return a.orderCode.localeCompare(b.orderCode);
+    });
+  }
 
   return [...orders].sort((a, b) => {
     const aCreated = new Date(a.createdAt).getTime();

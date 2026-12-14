@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   CopyPlus,
   Edit3,
   Eye,
@@ -43,6 +45,7 @@ import {
 import {
   computeSeriesSummary,
   evaluateBonusLikes,
+  groupOrdersByUnit,
   sortOrders,
 } from '../lib/orderEngine';
 import { formatRecurrenceSummary } from '../lib/recurringEngine';
@@ -53,6 +56,44 @@ import {
 import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
+
+const SORT_PREF_STORAGE_KEY = 'bridges_terminal_sort_pref_v1';
+const VALID_SORT_FIELDS: readonly SortField[] = [
+  'createdAt',
+  'endTime',
+  'difficulty',
+  'unit',
+];
+const VALID_SORT_DIRECTIONS: readonly SortDirection[] = ['asc', 'desc'];
+
+function loadSavedSortPreference(): {
+  sortBy: SortField;
+  sortDirection: SortDirection;
+} {
+  try {
+    const raw = window.localStorage.getItem(SORT_PREF_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<{
+        sortBy: string;
+        sortDirection: string;
+      }>;
+      if (
+        parsed.sortBy &&
+        VALID_SORT_FIELDS.includes(parsed.sortBy as SortField) &&
+        parsed.sortDirection &&
+        VALID_SORT_DIRECTIONS.includes(parsed.sortDirection as SortDirection)
+      ) {
+        return {
+          sortBy: parsed.sortBy as SortField,
+          sortDirection: parsed.sortDirection as SortDirection,
+        };
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return { sortBy: 'createdAt', sortDirection: 'desc' };
+}
 
 interface OrderBoardViewProps {
   orders: Order[];
@@ -128,12 +169,21 @@ export function OrderBoardView({
   const [showFutureOrders, setShowFutureOrders] = useState(false);
   const [filterPersonaId, setFilterPersonaId] = useState<string>('all');
   const [filterTypeId, setFilterTypeId] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<SortField>('createdAt');
-  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+  const [sortPref, setSortPref] = useState(loadSavedSortPreference);
+  const { sortBy, sortDirection } = sortPref;
+  const [collapsedUnits, setCollapsedUnits] = useState<Record<string, boolean>>({});
   const [bootstrapping, setBootstrapping] = useState(false);
   const [typeModalOpen, setTypeModalOpen] = useState(false);
   const [seriesListOpen, setSeriesListOpen] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SORT_PREF_STORAGE_KEY, JSON.stringify(sortPref));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [sortPref]);
 
   const personaById = useMemo(
     () => new Map(personas.map((p) => [p.id, p])),
@@ -223,8 +273,25 @@ export function OrderBoardView({
       }
       return true;
     });
-    return sortOrders(filtered, sortBy, sortDirection);
-  }, [orders, activeStatus, filterPersonaId, filterTypeId, sortBy, sortDirection]);
+    return sortOrders(filtered, sortBy, sortDirection, { personas, units });
+  }, [
+    orders,
+    activeStatus,
+    filterPersonaId,
+    filterTypeId,
+    sortBy,
+    sortDirection,
+    personas,
+    units,
+  ]);
+
+  const unitGroups = useMemo(
+    () =>
+      sortBy === 'unit'
+        ? groupOrdersByUnit(displayedOrders, personas, units, sortDirection)
+        : [],
+    [sortBy, displayedOrders, personas, units, sortDirection],
+  );
 
   const selectedOrder = useMemo(
     () => displayedOrders.find((order) => order.id === selectedOrderId) ?? null,
@@ -255,6 +322,21 @@ export function OrderBoardView({
       onMarkOrderRead(order.id);
     }
     setSelectedOrderId((prev) => (prev === order.id ? null : order.id));
+  }
+
+  function handleToggleUnitGroup(unitKey: string, groupOrders: Order[]) {
+    const willCollapse = !collapsedUnits[unitKey];
+    setCollapsedUnits((prev) => ({
+      ...prev,
+      [unitKey]: willCollapse,
+    }));
+    if (
+      willCollapse &&
+      selectedOrderId &&
+      groupOrders.some((o) => o.id === selectedOrderId)
+    ) {
+      setSelectedOrderId(null);
+    }
   }
 
   function renderFullOrderCard(order: Order, inlineMobile: boolean) {
@@ -726,6 +808,78 @@ export function OrderBoardView({
     );
   }
 
+  function renderCompactOrderSlot(order: Order) {
+    const orderType = typeById.get(order.orderTypeId);
+    const isSelected = selectedOrder?.id === order.id;
+    const isUnread =
+      (order.status === 'available' && order.availableUnread) ||
+      (order.status === 'accepted' && order.acceptedUnread);
+    const closedBandClass =
+      activeStatus === 'closed' ? ` closed-band-${order.status}` : '';
+
+    return (
+      <div key={order.id} className="order-list-slot" role="listitem">
+        <button
+          type="button"
+          className={`order-compact-row status-${order.status}${closedBandClass}${
+            isSelected ? ' selected' : ''
+          }${isUnread ? ' unread-order' : ''}`}
+          data-order-code={order.orderCode}
+          aria-expanded={isSelected}
+          title={
+            order.isTimed && order.deadlineAt
+              ? `${order.title}（截止：${formatTaiwanDateTime(order.deadlineAt)}）`
+              : order.title
+          }
+          onClick={() => handleToggleSelectOrder(order)}
+        >
+          {isUnread && (
+            <span className="order-new-badge" aria-label="未讀新訂單">
+              NEW
+            </span>
+          )}
+          <span
+            className="compact-type-dot"
+            style={{
+              backgroundColor: orderType?.color ?? 'var(--accent-slate)',
+            }}
+            title={orderType?.name ?? '未分類'}
+          />
+          <span className="compact-order-title">{order.title}</span>
+          {(order.seriesId || order.recurringRuleId) && (
+            <span className="compact-origin-icons" aria-hidden="true">
+              {order.seriesId && <Layers size={13} />}
+              {order.recurringRuleId && <Repeat size={13} />}
+            </span>
+          )}
+          <span className="compact-timer-slot" aria-hidden={!order.isTimed}>
+            {order.isTimed && (
+              <Timer
+                size={20}
+                strokeWidth={2.2}
+                className="compact-timer-icon"
+                aria-label="限時任務"
+              />
+            )}
+          </span>
+          <span
+            className="compact-level-display"
+            data-level={order.difficulty}
+            style={{ color: getDifficultyColor(order.difficulty) }}
+          >
+            LV.{order.difficulty}
+          </span>
+        </button>
+
+        {isSelected && (
+          <div className="order-inline-detail">
+            {renderFullOrderCard(order, true)}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <section aria-labelledby="board-heading">
       <div className="page-header">
@@ -889,11 +1043,18 @@ export function OrderBoardView({
             aria-label="排序欄位"
             className="select-control"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as SortField)}
+            onChange={(e) => {
+              const nextField = e.target.value as SortField;
+              setSortPref((prev) => ({
+                sortBy: nextField,
+                sortDirection: nextField === 'unit' ? 'asc' : prev.sortDirection,
+              }));
+            }}
           >
             <option value="createdAt">發出時間</option>
             <option value="endTime">結束時間（截止 / 結算）</option>
             <option value="difficulty">難度等級</option>
+            <option value="unit">所屬單位</option>
           </select>
 
           <button
@@ -901,10 +1062,25 @@ export function OrderBoardView({
             type="button"
             className="btn btn-sm"
             onClick={() =>
-              setSortDirection((prev) => (prev === 'desc' ? 'asc' : 'desc'))
+              setSortPref((prev) => ({
+                ...prev,
+                sortDirection: prev.sortDirection === 'desc' ? 'asc' : 'desc',
+              }))
             }
           >
-            {sortDirection === 'desc' ? (
+            {sortBy === 'unit' ? (
+              sortDirection === 'asc' ? (
+                <>
+                  <ArrowUp size={14} />
+                  A → Z（正向）
+                </>
+              ) : (
+                <>
+                  <ArrowDown size={14} />
+                  Z → A（反向）
+                </>
+              )
+            ) : sortDirection === 'desc' ? (
               <>
                 <ArrowDown size={14} />
                 反向（高 / 新優先）
@@ -1023,78 +1199,43 @@ export function OrderBoardView({
         )
       ) : (
         <div className="order-board-workspace">
-          <div className="order-master-list" role="list">
-            {displayedOrders.map((order) => {
-              const orderType = typeById.get(order.orderTypeId);
-              const isSelected = selectedOrder?.id === order.id;
-              const isUnread =
-                (order.status === 'available' && order.availableUnread) ||
-                (order.status === 'accepted' && order.acceptedUnread);
-              const closedBandClass =
-                activeStatus === 'closed' ? ` closed-band-${order.status}` : '';
-
-              return (
-                <div key={order.id} className="order-list-slot" role="listitem">
-                  <button
-                    type="button"
-                    className={`order-compact-row status-${order.status}${closedBandClass}${
-                      isSelected ? ' selected' : ''
-                    }${isUnread ? ' unread-order' : ''}`}
-                    data-order-code={order.orderCode}
-                    aria-expanded={isSelected}
-                    title={
-                      order.isTimed && order.deadlineAt
-                        ? `${order.title}（截止：${formatTaiwanDateTime(order.deadlineAt)}）`
-                        : order.title
-                    }
-                    onClick={() => handleToggleSelectOrder(order)}
-                  >
-                    {isUnread && (
-                      <span className="order-new-badge" aria-label="未讀新訂單">
-                        NEW
-                      </span>
-                    )}
-                    <span
-                      className="compact-type-dot"
-                      style={{
-                        backgroundColor: orderType?.color ?? 'var(--accent-slate)',
-                      }}
-                      title={orderType?.name ?? '未分類'}
-                    />
-                    <span className="compact-order-title">{order.title}</span>
-                    {(order.seriesId || order.recurringRuleId) && (
-                      <span className="compact-origin-icons" aria-hidden="true">
-                        {order.seriesId && <Layers size={13} />}
-                        {order.recurringRuleId && <Repeat size={13} />}
-                      </span>
-                    )}
-                    <span className="compact-timer-slot" aria-hidden={!order.isTimed}>
-                      {order.isTimed && (
-                        <Timer
-                          size={20}
-                          strokeWidth={2.2}
-                          className="compact-timer-icon"
-                          aria-label="限時任務"
-                        />
-                      )}
-                    </span>
-                    <span
-                      className="compact-level-display"
-                      data-level={order.difficulty}
-                      style={{ color: getDifficultyColor(order.difficulty) }}
+          <div
+            className="order-master-list"
+            role={sortBy === 'unit' ? undefined : 'list'}
+          >
+            {sortBy === 'unit'
+              ? unitGroups.map((group) => {
+                  const isCollapsed = Boolean(collapsedUnits[group.unitKey]);
+                  return (
+                    <div
+                      key={group.unitKey}
+                      className="unit-order-group"
+                      data-unit-group={group.unitName}
                     >
-                      LV.{order.difficulty}
-                    </span>
-                  </button>
-
-                  {isSelected && (
-                    <div className="order-inline-detail">
-                      {renderFullOrderCard(order, true)}
+                      <button
+                        type="button"
+                        className={`unit-group-header${isCollapsed ? ' collapsed' : ''}`}
+                        aria-expanded={!isCollapsed}
+                        onClick={() => handleToggleUnitGroup(group.unitKey, group.orders)}
+                      >
+                        <span className="unit-group-title-wrap">
+                          {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                          <span className="unit-group-name">{group.unitName}</span>
+                        </span>
+                        <span className="unit-group-meta">
+                          <span className="unit-group-sub">LV 低→高</span>
+                          <span className="unit-group-count">{group.orders.length}</span>
+                        </span>
+                      </button>
+                      {!isCollapsed && (
+                        <div className="unit-group-items" role="list">
+                          {group.orders.map((order) => renderCompactOrderSlot(order))}
+                        </div>
+                      )}
                     </div>
-                  )}
-                </div>
-              );
-            })}
+                  );
+                })
+              : displayedOrders.map((order) => renderCompactOrderSlot(order))}
           </div>
 
           <div className="order-desktop-detail-pane">

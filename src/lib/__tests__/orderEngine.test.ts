@@ -3,6 +3,7 @@ import {
   acceptOrder,
   buildCloneDraft,
   cancelOrder,
+  compareUnitNamesZhuyin,
   completeOrder,
   computeDecayZeroDays,
   computePersonaStats,
@@ -14,6 +15,7 @@ import {
   evaluateBonusLikes,
   failOrderManually,
   getBaseLikesForDifficulty,
+  groupOrdersByUnit,
   markOrderAcceptedRead,
   markOrderRead,
   pauseOrder,
@@ -32,7 +34,7 @@ import {
   getTaiwanCalendarDayDiff,
   getTaiwanDateString,
 } from '../taiwanTime';
-import type { LikesLedgerEntry, Order, Persona } from '../../types/domain';
+import type { LikesLedgerEntry, Order, Persona, Unit } from '../../types/domain';
 
 describe('Difficulty & Likes mapping', () => {
   it('maps levels 1 to 10 to exact spec Likes values', () => {
@@ -503,6 +505,168 @@ describe('Sorting & Persona Statistics', () => {
     expect(sortOrders([o1, o2, o3], 'difficulty', 'desc').map((o) => o.id)).toEqual(['1', '3', '2']);
     expect(sortOrders([o1, o2, o3], 'endTime', 'asc').map((o) => o.id)).toEqual(['3', '1', '2']);
     expect(sortOrders([o1, o2, o3], 'endTime', 'desc').map((o) => o.id)).toEqual(['1', '3', '2']);
+  });
+
+  it('compares unit names ASCII-first then Traditional Chinese Zhuyin', () => {
+    const sample = [
+      '蝦皮經營團隊',
+      '家人',
+      'CBG 研發團隊',
+      'CBG 行銷團隊',
+      'Alpha 專案',
+      '2號倉庫',
+      '10號倉庫',
+      '幫手',
+      '朋友',
+      '阿公',
+    ];
+    expect([...sample].sort(compareUnitNamesZhuyin)).toEqual([
+      '2號倉庫',
+      '10號倉庫',
+      'Alpha 專案',
+      'CBG 行銷團隊',
+      'CBG 研發團隊',
+      '幫手',
+      '朋友',
+      '家人',
+      '蝦皮經營團隊',
+      '阿公',
+    ]);
+  });
+
+  it('groups by unit in A->Z / Z->A (Zhuyin) while always sorting orders inside each unit LV low->high', () => {
+    const units: Unit[] = [
+      { id: 'u-family', name: '家人', createdAt: '2026-12-01T00:00:00Z' },
+      { id: 'u-cbg', name: 'CBG 研發團隊', createdAt: '2026-12-01T00:00:00Z' },
+      { id: 'u-shopee', name: '蝦皮經營團隊', createdAt: '2026-12-01T00:00:00Z' },
+    ];
+    const personas: Persona[] = [
+      {
+        id: 'p-family',
+        unitId: 'u-family',
+        name: '管家',
+        title: '',
+        description: '',
+        avatarUrl: null,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'p-cbg',
+        unitId: 'u-cbg',
+        name: '工程師',
+        title: '',
+        description: '',
+        avatarUrl: null,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'p-shopee',
+        unitId: 'u-shopee',
+        name: '店長',
+        title: '',
+        description: '',
+        avatarUrl: null,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+      {
+        id: 'p-orphan',
+        unitId: 'u-missing',
+        name: '孤立分身',
+        title: '',
+        description: '',
+        avatarUrl: null,
+        createdAt: '2026-12-01T00:00:00Z',
+      },
+    ];
+    const oFamHigh = makeOrder({
+      id: 'fam-8',
+      orderCode: 'ORD-001',
+      personaId: 'p-family',
+      difficulty: 8,
+      createdAt: '2026-12-05T10:00:00Z',
+    });
+    const oFamLowOld = makeOrder({
+      id: 'fam-2-old',
+      orderCode: 'ORD-002',
+      personaId: 'p-family',
+      difficulty: 2,
+      createdAt: '2026-12-01T10:00:00Z',
+    });
+    const oFamLowNew = makeOrder({
+      id: 'fam-2-new',
+      orderCode: 'ORD-003',
+      personaId: 'p-family',
+      difficulty: 2,
+      createdAt: '2026-12-06T10:00:00Z',
+    });
+    const oCbg = makeOrder({
+      id: 'cbg-4',
+      orderCode: 'ORD-004',
+      personaId: 'p-cbg',
+      difficulty: 4,
+      createdAt: '2026-12-02T10:00:00Z',
+    });
+    const oShopeeLow = makeOrder({
+      id: 'shp-1',
+      orderCode: 'ORD-005',
+      personaId: 'p-shopee',
+      difficulty: 1,
+      createdAt: '2026-12-03T10:00:00Z',
+    });
+    const oShopeeHigh = makeOrder({
+      id: 'shp-9',
+      orderCode: 'ORD-006',
+      personaId: 'p-shopee',
+      difficulty: 9,
+      createdAt: '2026-12-04T10:00:00Z',
+    });
+    const oOrphan = makeOrder({
+      id: 'orp-3',
+      orderCode: 'ORD-007',
+      personaId: 'p-orphan',
+      difficulty: 3,
+      createdAt: '2026-12-07T10:00:00Z',
+    });
+
+    const all = [oFamHigh, oShopeeHigh, oOrphan, oFamLowOld, oCbg, oFamLowNew, oShopeeLow];
+
+    const ascGroups = groupOrdersByUnit(all, personas, units, 'asc');
+    expect(ascGroups.map((g) => g.unitName)).toEqual([
+      'CBG 研發團隊',
+      '家人',
+      '蝦皮經營團隊',
+      '未分類',
+    ]);
+    // Inside each group: LV low->high, tie breaks newest createdAt first
+    expect(ascGroups[1].orders.map((o) => o.id)).toEqual([
+      'fam-2-new',
+      'fam-2-old',
+      'fam-8',
+    ]);
+    expect(ascGroups[2].orders.map((o) => o.id)).toEqual(['shp-1', 'shp-9']);
+
+    const descGroups = groupOrdersByUnit(all, personas, units, 'desc');
+    // Unassigned remains last even when unit names are Z -> A
+    expect(descGroups.map((g) => g.unitName)).toEqual([
+      '蝦皮經營團隊',
+      '家人',
+      'CBG 研發團隊',
+      '未分類',
+    ]);
+    // Inside each group stays LV low->high regardless of desc direction
+    expect(descGroups[0].orders.map((o) => o.id)).toEqual(['shp-1', 'shp-9']);
+    expect(descGroups[1].orders.map((o) => o.id)).toEqual([
+      'fam-2-new',
+      'fam-2-old',
+      'fam-8',
+    ]);
+
+    expect(
+      sortOrders(all, 'unit', 'asc', { personas, units }).map((o) => o.id),
+    ).toEqual(ascGroups.flatMap((g) => g.orders).map((o) => o.id));
+    expect(
+      sortOrders(all, 'unit', 'desc', { personas, units }).map((o) => o.id),
+    ).toEqual(descGroups.flatMap((g) => g.orders).map((o) => o.id));
   });
 
   it('computes per-persona counts (including scheduled) and separated base/bonus likes given', () => {

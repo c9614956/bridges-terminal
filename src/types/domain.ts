@@ -27,7 +27,7 @@ export type BoardTabStatus =
 
 export type BonusMode = 'none' | 'early_per_day' | 'decay_from_release';
 
-export type SortField = 'createdAt' | 'endTime' | 'difficulty';
+export type SortField = 'createdAt' | 'endTime' | 'difficulty' | 'unit';
 
 export type SortDirection = 'asc' | 'desc';
 
