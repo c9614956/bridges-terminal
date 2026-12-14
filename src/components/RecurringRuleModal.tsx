@@ -19,6 +19,7 @@ import type {
 import {
   BONUS_MODE_LABELS,
   DIFFICULTY_LEVELS,
+  getDefaultDecayBonus,
   RECURRENCE_TYPE_LABELS,
   WEEKDAY_LABELS,
 } from '../lib/constants';
@@ -137,6 +138,7 @@ export function RecurringRuleModal({
   );
   const [deadlineTime, setDeadlineTime] = useState(cfg.deadlineTime ?? '23:59');
 
+  const initialDecayDefaults = getDefaultDecayBonus(difficulty);
   const [bonusMode, setBonusMode] = useState<BonusMode>(
     editingRule?.bonusMode ?? 'none',
   );
@@ -144,10 +146,10 @@ export function RecurringRuleModal({
     String(editingRule?.bonusPerDay ?? 10),
   );
   const [bonusInitialInput, setBonusInitialInput] = useState(
-    String(editingRule?.bonusInitial ?? 50),
+    String(editingRule?.bonusInitial ?? initialDecayDefaults.initial),
   );
   const [bonusDecayInput, setBonusDecayInput] = useState(
-    String(editingRule?.bonusDecayPerDay ?? 5),
+    String(editingRule?.bonusDecayPerDay ?? initialDecayDefaults.decayPerDay),
   );
 
   const [anchorDate, setAnchorDate] = useState(
@@ -333,13 +335,30 @@ export function RecurringRuleModal({
     const initial = Math.max(0, Math.floor(Number(bonusInitialInput) || 0));
     const decay = Math.max(0, Math.floor(Number(bonusDecayInput) || 0));
 
-    if (bonusMode === 'early_per_day' && isTimed && perDay <= 0) {
-      setError('提早加碼讚數必須大於 0');
-      return;
+    const { maxBonus } = getDefaultDecayBonus(difficulty);
+    if (bonusMode === 'early_per_day' && isTimed) {
+      if (perDay <= 0) {
+        setError('提早加碼讚數必須大於 0');
+        return;
+      }
+      if (perDay > maxBonus) {
+        setError(
+          `提早加碼讚數不可超過該等級基本讚的 2 倍（上限 ${maxBonus.toLocaleString()} 讚）`,
+        );
+        return;
+      }
     }
-    if (bonusMode === 'decay_from_release' && initial <= 0) {
-      setError('首日遞減獎勵必須大於 0');
-      return;
+    if (bonusMode === 'decay_from_release') {
+      if (initial <= 0) {
+        setError('首日遞減獎勵必須大於 0');
+        return;
+      }
+      if (initial > maxBonus) {
+        setError(
+          `首日遞減獎勵不可超過該等級基本讚的 2 倍（上限 ${maxBonus.toLocaleString()} 讚）`,
+        );
+        return;
+      }
     }
 
     const payload: CreateRecurringRuleInput = {
@@ -522,7 +541,17 @@ export function RecurringRuleModal({
                 className="select-control"
                 style={{ width: '100%' }}
                 value={difficulty}
-                onChange={(e) => setDifficulty(Number(e.target.value))}
+                onChange={(e) => {
+                  const nextLevel = Number(e.target.value);
+                  setDifficulty(nextLevel);
+                  const nextDefaults = getDefaultDecayBonus(nextLevel);
+                  setBonusInitialInput(String(nextDefaults.initial));
+                  setBonusDecayInput(String(nextDefaults.decayPerDay));
+                  const curPerDay = Math.floor(Number(bonusPerDayInput) || 0);
+                  if (curPerDay > nextDefaults.maxBonus) {
+                    setBonusPerDayInput(String(nextDefaults.maxBonus));
+                  }
+                }}
               >
                 {DIFFICULTY_LEVELS.map((d) => (
                   <option key={d.level} value={d.level}>
@@ -1003,7 +1032,13 @@ export function RecurringRuleModal({
               value={bonusMode}
               onChange={(e) => {
                 const m = e.target.value as BonusMode;
-                setBonusMode(m === 'early_per_day' && !isTimed ? 'none' : m);
+                const nextMode = m === 'early_per_day' && !isTimed ? 'none' : m;
+                setBonusMode(nextMode);
+                if (nextMode === 'decay_from_release' && bonusMode !== 'decay_from_release') {
+                  const defaults = getDefaultDecayBonus(difficulty);
+                  setBonusInitialInput(String(defaults.initial));
+                  setBonusDecayInput(String(defaults.decayPerDay));
+                }
               }}
             >
               <option value="none">{BONUS_MODE_LABELS.none}</option>
@@ -1018,12 +1053,13 @@ export function RecurringRuleModal({
             {bonusMode === 'early_per_day' && isTimed && (
               <div style={{ maxWidth: 260 }}>
                 <label className="field-label" htmlFor="rec-bonus-per-day">
-                  每提早 1 天加碼讚數（N）
+                  每提早 1 天加碼讚數（N，上限 {getDefaultDecayBonus(difficulty).maxBonus.toLocaleString()}）
                 </label>
                 <input
                   id="rec-bonus-per-day"
                   type="number"
                   min={1}
+                  max={getDefaultDecayBonus(difficulty).maxBonus}
                   className="input-control"
                   value={bonusPerDayInput}
                   onChange={(e) => setBonusPerDayInput(e.target.value)}
@@ -1036,12 +1072,13 @@ export function RecurringRuleModal({
                 <div className="form-row-2">
                   <div>
                     <label className="field-label" htmlFor="rec-bonus-initial">
-                      釋出首日獎勵（N）
+                      釋出首日獎勵（N，上限 {getDefaultDecayBonus(difficulty).maxBonus.toLocaleString()}）
                     </label>
                     <input
                       id="rec-bonus-initial"
                       type="number"
                       min={1}
+                      max={getDefaultDecayBonus(difficulty).maxBonus}
                       className="input-control"
                       value={bonusInitialInput}
                       onChange={(e) => setBonusInitialInput(e.target.value)}

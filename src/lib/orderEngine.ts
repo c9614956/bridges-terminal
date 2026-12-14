@@ -774,11 +774,13 @@ export function computeSeriesSummary(
 
   let completedCount = 0;
   let totalBaseLikes = 0;
+  let totalDifficulty = 0;
   for (const order of orders) {
     if (order.status === 'completed') {
       completedCount += 1;
     }
     totalBaseLikes += order.baseLikes;
+    totalDifficulty += order.difficulty;
   }
 
   return {
@@ -790,6 +792,7 @@ export function computeSeriesSummary(
     finalDeadlineAt,
     finalDeadlineStepPosition,
     totalBaseLikes,
+    totalDifficulty,
   };
 }
 

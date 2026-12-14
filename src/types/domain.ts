@@ -238,6 +238,7 @@ export interface SeriesSummary {
   finalDeadlineAt: string | null;
   finalDeadlineStepPosition: number | null;
   totalBaseLikes: number;
+  totalDifficulty: number;
 }
 
 export interface SeriesCompletionBonusResult {

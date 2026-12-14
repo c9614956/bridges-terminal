@@ -23,7 +23,11 @@ import type {
   Unit,
   UpdateOrderInput,
 } from '../types/domain';
-import { BONUS_MODE_LABELS, DIFFICULTY_LEVELS } from '../lib/constants';
+import {
+  BONUS_MODE_LABELS,
+  DIFFICULTY_LEVELS,
+  getDefaultDecayBonus,
+} from '../lib/constants';
 import { computeDecayZeroDays, evaluateBonusLikes } from '../lib/orderEngine';
 import {
   buildTaiwanDeadlineIso,
@@ -146,6 +150,7 @@ export function CreateOrderModal({
     }
     return '';
   });
+  const initialDecayDefaults = getDefaultDecayBonus(difficulty);
   const [bonusMode, setBonusMode] = useState<BonusMode>(
     editingOrder?.bonusMode ?? initialDraft?.bonusMode ?? 'none',
   );
@@ -153,10 +158,18 @@ export function CreateOrderModal({
     String(editingOrder?.bonusPerDay ?? initialDraft?.bonusPerDay ?? 5),
   );
   const [bonusInitialInput, setBonusInitialInput] = useState(
-    String(editingOrder?.bonusInitial ?? initialDraft?.bonusInitial ?? 30),
+    String(
+      editingOrder?.bonusInitial ??
+        initialDraft?.bonusInitial ??
+        initialDecayDefaults.initial,
+    ),
   );
   const [bonusDecayInput, setBonusDecayInput] = useState(
-    String(editingOrder?.bonusDecayPerDay ?? initialDraft?.bonusDecayPerDay ?? 5),
+    String(
+      editingOrder?.bonusDecayPerDay ??
+        initialDraft?.bonusDecayPerDay ??
+        initialDecayDefaults.decayPerDay,
+    ),
   );
   const [releaseNextOnFailOrExpire, setReleaseNextOnFailOrExpire] = useState(
     editingOrder?.releaseNextOnFailOrExpire ??
@@ -205,6 +218,27 @@ export function CreateOrderModal({
   const selectedLevel =
     DIFFICULTY_LEVELS.find((item) => item.level === difficulty) ??
     DIFFICULTY_LEVELS[0];
+  const maxBonusLikes = selectedLevel.likes * 2;
+
+  function handleSelectDifficulty(nextLevel: number) {
+    setDifficulty(nextLevel);
+    const nextDefaults = getDefaultDecayBonus(nextLevel);
+    setBonusInitialInput(String(nextDefaults.initial));
+    setBonusDecayInput(String(nextDefaults.decayPerDay));
+    const currentPerDay = Math.floor(Number(bonusPerDayInput) || 0);
+    if (currentPerDay > nextDefaults.maxBonus) {
+      setBonusPerDayInput(String(nextDefaults.maxBonus));
+    }
+  }
+
+  function handleSelectBonusMode(nextMode: BonusMode) {
+    setBonusMode(nextMode);
+    if (nextMode === 'decay_from_release' && bonusMode !== 'decay_from_release') {
+      const defaults = getDefaultDecayBonus(difficulty);
+      setBonusInitialInput(String(defaults.initial));
+      setBonusDecayInput(String(defaults.decayPerDay));
+    }
+  }
 
   function handleToggleTimed(nextTimed: boolean) {
     setIsTimed(nextTimed);
@@ -336,11 +370,25 @@ export function CreateOrderModal({
         setError('請輸入大於 0 的每日提早加碼讚數');
         return;
       }
+      if (parsedPerDay > maxBonusLikes) {
+        setError(
+          `每日提早加碼讚數不可超過該等級基本讚的 2 倍（上限 ${maxBonusLikes.toLocaleString()} 讚）`,
+        );
+        return;
+      }
     }
 
-    if (bonusMode === 'decay_from_release' && parsedInitial <= 0) {
-      setError('請輸入大於 0 的首日額外獎勵讚數');
-      return;
+    if (bonusMode === 'decay_from_release') {
+      if (parsedInitial <= 0) {
+        setError('請輸入大於 0 的首日額外獎勵讚數');
+        return;
+      }
+      if (parsedInitial > maxBonusLikes) {
+        setError(
+          `首日額外獎勵讚不可超過該等級基本讚的 2 倍（上限 ${maxBonusLikes.toLocaleString()} 讚）`,
+        );
+        return;
+      }
     }
 
     const payload: CreateOrderInput = {
@@ -694,7 +742,7 @@ export function CreateOrderModal({
                     id={`diff-btn-${item.level}`}
                     type="button"
                     className={`diff-btn ${difficulty === item.level ? 'active' : ''}`}
-                    onClick={() => setDifficulty(item.level)}
+                    onClick={() => handleSelectDifficulty(item.level)}
                   >
                     <span className="diff-btn-level">{item.label}</span>
                     <span className="diff-btn-likes">
@@ -851,7 +899,7 @@ export function CreateOrderModal({
                       id={`bonus-mode-${modeKey}`}
                       className={`segment-btn ${bonusMode === modeKey ? 'active' : ''}`}
                       disabled={disabled}
-                      onClick={() => setBonusMode(modeKey)}
+                      onClick={() => handleSelectBonusMode(modeKey)}
                     >
                       {BONUS_MODE_LABELS[modeKey]}
                     </button>
@@ -870,12 +918,13 @@ export function CreateOrderModal({
                   style={{ padding: 14, backgroundColor: 'var(--bg-elevated)', marginTop: 10 }}
                 >
                   <label className="field-label" htmlFor="bonus-per-day-input">
-                    每提早 1 個台灣日曆天完成加碼讚數（N）
+                    每提早 1 個台灣日曆天完成加碼讚數（N，上限 {maxBonusLikes.toLocaleString()}）
                   </label>
                   <input
                     id="bonus-per-day-input"
                     type="number"
                     min={1}
+                    max={maxBonusLikes}
                     step={1}
                     className="input-control"
                     value={bonusPerDayInput}
@@ -897,12 +946,13 @@ export function CreateOrderModal({
                   <div className="form-row-2">
                     <div>
                       <label className="field-label" htmlFor="bonus-initial-input">
-                        釋出首日額外獎勵讚（N）
+                        釋出首日額外獎勵讚（N，上限 {maxBonusLikes.toLocaleString()}）
                       </label>
                       <input
                         id="bonus-initial-input"
                         type="number"
                         min={1}
+                        max={maxBonusLikes}
                         step={1}
                         className="input-control"
                         value={bonusInitialInput}

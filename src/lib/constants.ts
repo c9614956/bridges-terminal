@@ -57,6 +57,21 @@ export function getDifficultyColor(level: number): string {
   return DIFFICULTY_LEVEL_COLORS[level] ?? '#e4ebf2';
 }
 
+export function getDefaultDecayBonus(level: number): {
+  baseLikes: number;
+  initial: number;
+  decayPerDay: number;
+  maxBonus: number;
+} {
+  const baseLikes = DIFFICULTY_LIKES[level] ?? 5;
+  return {
+    baseLikes,
+    initial: Math.floor(baseLikes / 2),
+    decayPerDay: Math.max(1, Math.floor(baseLikes / 50)),
+    maxBonus: baseLikes * 2,
+  };
+}
+
 export const ORDER_TYPE_COLOR_PRESETS: string[] = [
   '#5eb8cc', // Ice Steel Cyan
   '#d49b4b', // Tactical Amber

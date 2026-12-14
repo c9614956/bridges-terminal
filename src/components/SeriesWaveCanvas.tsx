@@ -1,13 +1,5 @@
 import { useEffect, useRef } from 'react';
 
-export type SeriesWaveTier =
-  | 'green'
-  | 'yellow'
-  | 'orange'
-  | 'red'
-  | 'purple'
-  | 'white';
-
 interface WaveSpec {
   baseY: number;
   amplitude: number;
@@ -77,29 +69,86 @@ const WAVE_SPECS: readonly WaveSpec[] = [
   },
 ];
 
-const TIER_PALETTES: Record<
-  SeriesWaveTier,
-  { rgb: [number, number, number]; crestRgb: [number, number, number] }
-> = {
-  green: { rgb: [98, 198, 154], crestRgb: [164, 236, 204] },
-  yellow: { rgb: [222, 196, 92], crestRgb: [248, 232, 152] },
-  orange: { rgb: [228, 142, 68], crestRgb: [250, 188, 128] },
-  red: { rgb: [220, 102, 102], crestRgb: [248, 158, 158] },
-  purple: { rgb: [176, 132, 224], crestRgb: [218, 190, 250] },
-  white: { rgb: [224, 234, 246], crestRgb: [250, 253, 255] },
-};
+/**
+ * Continuous color stops keyed by total series LV:
+ *  1~5  White  -> 6~10 Blue -> 11~15 Green -> 16~20 Yellow -> 21~25 Red -> 26+ Purple
+ */
+const LV_COLOR_STOPS: ReadonlyArray<{
+  lv: number;
+  rgb: [number, number, number];
+}> = [
+  { lv: 1, rgb: [220, 232, 245] }, // 白
+  { lv: 6, rgb: [94, 184, 214] }, // 藍
+  { lv: 11, rgb: [82, 198, 146] }, // 綠
+  { lv: 16, rgb: [226, 196, 86] }, // 黃
+  { lv: 21, rgb: [222, 96, 96] }, // 紅
+  { lv: 26, rgb: [168, 120, 226] }, // 紫
+];
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+export function interpolateSeriesWaveRgb(
+  totalDifficulty: number,
+): { rgb: [number, number, number]; crestRgb: [number, number, number] } {
+  const clamped = Math.max(1, totalDifficulty);
+  const lastStop = LV_COLOR_STOPS[LV_COLOR_STOPS.length - 1];
+  if (clamped >= lastStop.lv) {
+    const [r, g, b] = lastStop.rgb;
+    return {
+      rgb: [r, g, b],
+      crestRgb: [
+        Math.round(lerp(r, 255, 0.35)),
+        Math.round(lerp(g, 255, 0.35)),
+        Math.round(lerp(b, 255, 0.35)),
+      ],
+    };
+  }
+
+  for (let i = 0; i < LV_COLOR_STOPS.length - 1; i++) {
+    const curr = LV_COLOR_STOPS[i];
+    const next = LV_COLOR_STOPS[i + 1];
+    if (clamped >= curr.lv && clamped <= next.lv) {
+      const t = (clamped - curr.lv) / (next.lv - curr.lv);
+      const r = Math.round(lerp(curr.rgb[0], next.rgb[0], t));
+      const g = Math.round(lerp(curr.rgb[1], next.rgb[1], t));
+      const b = Math.round(lerp(curr.rgb[2], next.rgb[2], t));
+      return {
+        rgb: [r, g, b],
+        crestRgb: [
+          Math.round(lerp(r, 255, 0.35)),
+          Math.round(lerp(g, 255, 0.35)),
+          Math.round(lerp(b, 255, 0.35)),
+        ],
+      };
+    }
+  }
+
+  const [r, g, b] = LV_COLOR_STOPS[0].rgb;
+  return {
+    rgb: [r, g, b],
+    crestRgb: [248, 252, 255],
+  };
+}
 
 const CANVAS_W = 320;
 const CANVAS_H = 60;
 const STEP_PX = 4;
 
 interface SeriesWaveCanvasProps {
-  tier: SeriesWaveTier;
+  totalDifficulty: number;
   waveCount: 1 | 2 | 3 | 4;
 }
 
-export function SeriesWaveCanvas({ tier, waveCount }: SeriesWaveCanvasProps) {
+export function SeriesWaveCanvas({
+  totalDifficulty,
+  waveCount,
+}: SeriesWaveCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { rgb, crestRgb } = interpolateSeriesWaveRgb(totalDifficulty);
+  const [r, g, b] = rgb;
+  const [cr, cg, cb] = crestRgb;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -107,9 +156,6 @@ export function SeriesWaveCanvas({ tier, waveCount }: SeriesWaveCanvasProps) {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const palette = TIER_PALETTES[tier];
-    const [r, g, b] = palette.rgb;
-    const [cr, cg, cb] = palette.crestRgb;
     const reducedMotion =
       typeof window !== 'undefined' &&
       window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -121,70 +167,97 @@ export function SeriesWaveCanvas({ tier, waveCount }: SeriesWaveCanvasProps) {
       const t = nowMs * 0.001;
       ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
-      for (let i = 0; i < waveCount; i += 1) {
-        const w = WAVE_SPECS[i];
+      const activeSpecs = WAVE_SPECS.slice(0, waveCount);
 
-        // Build ribbon fill + luminous crest path using progressive traveling-wave formula
-        ctx.beginPath();
+      for (let i = 0; i < activeSpecs.length; i += 1) {
+        const spec = activeSpecs[i];
+        const pts: Array<[number, number]> = [];
+
         for (let x = 0; x <= CANVAS_W; x += STEP_PX) {
           const u = x / CANVAS_W;
-          // Amplitude envelope: calm/flat on the left, progressively taller toward the right
-          const env = Math.pow(Math.max(0, (u - 0.12) / 0.88), 1.65);
-          // Frequency chirp: wavelength shortens (frequency increases) toward the right
-          const spatialPhase = w.kBase * u + w.kChirp * Math.pow(u, 2.15);
-          const primary = Math.sin(spatialPhase - w.speed * t + w.phase);
-          const secondary = Math.sin(
-            spatialPhase * w.harmonicRatio -
-              w.speed * 1.32 * t +
-              w.harmonicPhase,
+          const env = Math.pow(u, 2.25);
+          const spatial = spec.kBase * u + spec.kChirp * u * u;
+          const primary = Math.sin(spatial - spec.speed * t + spec.phase);
+          const harmonic = Math.sin(
+            spatial * spec.harmonicRatio -
+              spec.speed * 1.42 * t +
+              spec.harmonicPhase,
           );
-          const y = w.baseY + w.amplitude * env * (0.72 * primary + 0.28 * secondary);
-          if (x === 0) {
-            ctx.moveTo(x, y);
-          } else {
-            ctx.lineTo(x, y);
-          }
+          const y =
+            spec.baseY + (primary * 0.68 + harmonic * 0.32) * spec.amplitude * env;
+          pts.push([x, y]);
         }
 
-        // Stroke luminous silk crest
-        ctx.strokeStyle = `rgba(${cr}, ${cg}, ${cb}, ${w.strokeAlpha})`;
-        ctx.lineWidth = w.lineWidth;
-        ctx.lineJoin = 'round';
-        ctx.stroke();
-
-        // Fill translucent ribbon beneath crest
-        ctx.lineTo(CANVAS_W, CANVAS_H + 4);
-        ctx.lineTo(0, CANVAS_H + 4);
+        // Translucent silk fill fading smoothly from left (0) to right
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let p = 1; p < pts.length; p += 1) {
+          ctx.lineTo(pts[p][0], pts[p][1]);
+        }
+        ctx.lineTo(CANVAS_W, CANVAS_H);
+        ctx.lineTo(0, CANVAS_H);
         ctx.closePath();
 
-        const grad = ctx.createLinearGradient(0, 8, 0, CANVAS_H);
-        grad.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${w.fillAlpha})`);
-        grad.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${w.fillAlpha * 0.15})`);
-        ctx.fillStyle = grad;
+        const fillGrad = ctx.createLinearGradient(0, 0, CANVAS_W, 0);
+        fillGrad.addColorStop(0, `rgba(${r}, ${g}, ${b}, 0)`);
+        fillGrad.addColorStop(0.28, `rgba(${r}, ${g}, ${b}, 0)`);
+        fillGrad.addColorStop(0.66, `rgba(${r}, ${g}, ${b}, ${spec.fillAlpha * 0.65})`);
+        fillGrad.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${spec.fillAlpha})`);
+        ctx.fillStyle = fillGrad;
         ctx.fill();
+
+        // Crisp glowing wave crest stroke fading smoothly from left (0) to right
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let p = 1; p < pts.length; p += 1) {
+          ctx.lineTo(pts[p][0], pts[p][1]);
+        }
+        const strokeGrad = ctx.createLinearGradient(0, 0, CANVAS_W, 0);
+        strokeGrad.addColorStop(0, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+        strokeGrad.addColorStop(0.26, `rgba(${cr}, ${cg}, ${cb}, 0)`);
+        strokeGrad.addColorStop(
+          0.62,
+          `rgba(${cr}, ${cg}, ${cb}, ${spec.strokeAlpha * 0.6})`,
+        );
+        strokeGrad.addColorStop(1, `rgba(${cr}, ${cg}, ${cb}, ${spec.strokeAlpha})`);
+        ctx.strokeStyle = strokeGrad;
+        ctx.lineWidth = spec.lineWidth;
+        ctx.stroke();
+      }
+
+      if (!reducedMotion) {
+        rafId = window.requestAnimationFrame(drawFrame);
       }
     }
 
-    if (reducedMotion) {
-      drawFrame(1200);
-      return;
+    drawFrame(performance.now());
+
+    function handleVisibility() {
+      if (document.hidden) {
+        window.cancelAnimationFrame(rafId);
+      } else if (!reducedMotion) {
+        rafId = window.requestAnimationFrame(drawFrame);
+      }
     }
 
-    const tick = (nowMs: number) => {
-      if (!document.hidden) {
-        drawFrame(nowMs);
-      }
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [tier, waveCount]);
+  }, [r, g, b, cr, cg, cb, waveCount]);
 
   return (
-    <span className={`compact-series-wave-bg tier-${tier}`} aria-hidden="true">
+    <span
+      className="compact-series-wave-bg"
+      style={
+        {
+          '--wave-glow-mid': `rgba(${r}, ${g}, ${b}, 0.1)`,
+          '--wave-glow-end': `rgba(${r}, ${g}, ${b}, 0.28)`,
+        } as React.CSSProperties
+      }
+      aria-hidden="true"
+    >
       <canvas
         ref={canvasRef}
         className="compact-series-wave-canvas"

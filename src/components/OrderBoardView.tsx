@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -69,7 +70,7 @@ import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderFireflyCanvas } from './OrderFireflyCanvas';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
-import { SeriesWaveCanvas, type SeriesWaveTier } from './SeriesWaveCanvas';
+import { SeriesWaveCanvas } from './SeriesWaveCanvas';
 
 const SORT_PREF_STORAGE_KEY = 'bridges_terminal_sort_pref_v1';
 const UNIT_INNER_SORT_STORAGE_KEY = 'bridges_terminal_unit_inner_sort_v1';
@@ -1153,16 +1154,11 @@ export function OrderBoardView({
     );
   }
 
-  function getSeriesWaveConfig(totalCount: number): {
-    tier: SeriesWaveTier;
-    waveCount: 1 | 2 | 3 | 4;
-  } {
-    if (totalCount <= 2) return { tier: 'green', waveCount: 1 };
-    if (totalCount <= 4) return { tier: 'yellow', waveCount: 2 };
-    if (totalCount <= 6) return { tier: 'orange', waveCount: 3 };
-    if (totalCount <= 8) return { tier: 'red', waveCount: 4 };
-    if (totalCount <= 11) return { tier: 'purple', waveCount: 4 };
-    return { tier: 'white', waveCount: 4 };
+  function getSeriesWaveCount(totalCount: number): 1 | 2 | 3 | 4 {
+    if (totalCount <= 2) return 1;
+    if (totalCount <= 4) return 2;
+    if (totalCount <= 6) return 3;
+    return 4;
   }
 
   function getTimedBreathDurationSec(deadlineAt: string | null | undefined): string {
@@ -1180,8 +1176,8 @@ export function OrderBoardView({
     const orderSeriesSummary = order.seriesId
       ? seriesSummaryById.get(order.seriesId)
       : undefined;
-    const seriesWave = orderSeriesSummary
-      ? getSeriesWaveConfig(orderSeriesSummary.totalCount)
+    const seriesWaveCount = orderSeriesSummary
+      ? getSeriesWaveCount(orderSeriesSummary.totalCount)
       : null;
     const isSelected = selectedOrder?.id === order.id;
     const isClosingInline = closingOrder?.id === order.id;
@@ -1200,7 +1196,6 @@ export function OrderBoardView({
             orderSeriesSummary ? ' has-series-subtitle' : ''
           }`}
           data-order-code={order.orderCode}
-          data-series-wave-tier={seriesWave?.tier}
           aria-expanded={isSelected}
           title={
             order.isTimed && order.deadlineAt
@@ -1209,10 +1204,10 @@ export function OrderBoardView({
           }
           onClick={() => handleToggleSelectOrder(order)}
         >
-          {seriesWave ? (
+          {orderSeriesSummary && seriesWaveCount ? (
             <SeriesWaveCanvas
-              tier={seriesWave.tier}
-              waveCount={seriesWave.waveCount}
+              totalDifficulty={orderSeriesSummary.totalDifficulty}
+              waveCount={seriesWaveCount}
             />
           ) : (
             <>
@@ -1263,8 +1258,13 @@ export function OrderBoardView({
             <span className="compact-order-title">{order.title}</span>
           </span>
           {order.recurringRuleId && (
-            <span className="compact-origin-icons" aria-hidden="true">
-              <Repeat size={13} />
+            <span
+              className="compact-origin-icons"
+              title="週期訂單"
+              aria-label="週期訂單"
+            >
+              <Calendar size={13} aria-hidden="true" />
+              <Repeat size={13} aria-hidden="true" />
             </span>
           )}
           <span className="compact-timer-slot" aria-hidden={!order.isTimed}>

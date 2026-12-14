@@ -18,7 +18,12 @@ import type {
   Persona,
   Unit,
 } from '../types/domain';
-import { BONUS_MODE_LABELS, DIFFICULTY_LEVELS, MAX_SERIES_STEPS } from '../lib/constants';
+import {
+  BONUS_MODE_LABELS,
+  DIFFICULTY_LEVELS,
+  getDefaultDecayBonus,
+  MAX_SERIES_STEPS,
+} from '../lib/constants';
 import { computeDecayZeroDays } from '../lib/orderEngine';
 import { buildTaiwanDeadlineIso, buildTaiwanStartOfDayIso, formatTaiwanDateTime } from '../lib/taiwanTime';
 import { HoverImageTrigger } from './ImageZoomPreview';
@@ -292,13 +297,30 @@ export function CreateSeriesModal({
       const initial = Math.max(0, Math.floor(Number(s.bonusInitialInput) || 0));
       const decay = Math.max(0, Math.floor(Number(s.bonusDecayInput) || 0));
 
-      if (s.bonusMode === 'early_per_day' && perDay <= 0) {
-        setError(`第 ${i + 1} 單請輸入大於 0 的每日提早加碼讚數`);
-        return;
+      const { maxBonus } = getDefaultDecayBonus(s.difficulty);
+      if (s.bonusMode === 'early_per_day') {
+        if (perDay <= 0) {
+          setError(`第 ${i + 1} 單請輸入大於 0 的每日提早加碼讚數`);
+          return;
+        }
+        if (perDay > maxBonus) {
+          setError(
+            `第 ${i + 1} 單的每日提早加碼讚數不可超過該等級基本讚的 2 倍（上限 ${maxBonus.toLocaleString()} 讚）`,
+          );
+          return;
+        }
       }
-      if (s.bonusMode === 'decay_from_release' && initial <= 0) {
-        setError(`第 ${i + 1} 單請輸入大於 0 的首日額外獎勵讚數`);
-        return;
+      if (s.bonusMode === 'decay_from_release') {
+        if (initial <= 0) {
+          setError(`第 ${i + 1} 單請輸入大於 0 的首日額外獎勵讚數`);
+          return;
+        }
+        if (initial > maxBonus) {
+          setError(
+            `第 ${i + 1} 單的首日額外獎勵讚不可超過該等級基本讚的 2 倍（上限 ${maxBonus.toLocaleString()} 讚）`,
+          );
+          return;
+        }
       }
 
       builtSteps.push({
@@ -659,9 +681,19 @@ export function CreateSeriesModal({
                           className="select-control"
                           style={{ width: '100%' }}
                           value={step.difficulty}
-                          onChange={(e) =>
-                            updateStep(idx, { difficulty: Number(e.target.value) })
-                          }
+                          onChange={(e) => {
+                            const nextLevel = Number(e.target.value);
+                            const nextDefaults = getDefaultDecayBonus(nextLevel);
+                            const curPerDay = Math.floor(Number(step.bonusPerDayInput) || 0);
+                            updateStep(idx, {
+                              difficulty: nextLevel,
+                              bonusInitialInput: String(nextDefaults.initial),
+                              bonusDecayInput: String(nextDefaults.decayPerDay),
+                              ...(curPerDay > nextDefaults.maxBonus
+                                ? { bonusPerDayInput: String(nextDefaults.maxBonus) }
+                                : {}),
+                            });
+                          }}
                         >
                           {DIFFICULTY_LEVELS.map((lvl) => (
                             <option key={lvl.level} value={lvl.level}>
