@@ -816,6 +816,18 @@ export function App() {
     }
   }
 
+  function requestRemoveTerminalAvatar(targetMode: TerminalMode): Promise<void> {
+    const label = targetMode === 'porter' ? '外送員檔案照片' : '管理員檔案照片';
+    setConfirmDialog({
+      title: '確認移除照片',
+      description: `確定要移除目前的「${label}」嗎？移除後將從雲端刪除，需重新上傳才能恢復。`,
+      confirmLabel: '確認移除',
+      tone: 'danger',
+      action: () => handleRemoveTerminalAvatar(targetMode),
+    });
+    return Promise.resolve();
+  }
+
   async function executeSoftDeleteOrder(orderId: string) {
     if (!service) return;
     setBusyOrderId(orderId);
@@ -1356,7 +1368,7 @@ export function App() {
         adminAvatarUrl={profileAvatars.admin}
         avatarBusy={avatarBusy}
         onUploadTerminalAvatar={handleUploadTerminalAvatar}
-        onRemoveTerminalAvatar={handleRemoveTerminalAvatar}
+        onRemoveTerminalAvatar={requestRemoveTerminalAvatar}
         totalLikes={totals.total}
         unreadBoardCount={unreadBoardCount}
         pausedAdminCount={pausedAdminCount}
