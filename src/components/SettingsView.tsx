@@ -1,6 +1,12 @@
 import { useState } from 'react';
-import { Cloud, LogOut, RotateCcw } from 'lucide-react';
+import { Cloud, ExternalLink, LogOut, Play, RotateCcw, Square, Volume2 } from 'lucide-react';
 import type { DataMode, OrderType } from '../types/domain';
+import {
+  SOUND_CATALOG,
+  getSoundUrl,
+  playSoundById,
+  stopPreviewSound,
+} from '../lib/soundEffects';
 import { OrderTypeManager } from './OrderTypeManager';
 
 interface SettingsViewProps {
@@ -50,7 +56,7 @@ export function SettingsView({
             系統設定與雲端同步
           </h1>
           <p className="page-subtitle">
-            自訂訂單分類標籤，並查看目前資料庫連線與同步狀態。
+            自訂訂單分類標籤、試聽終端機音效檔，並查看目前資料庫連線與同步狀態。
           </p>
         </div>
       </div>
@@ -64,6 +70,70 @@ export function SettingsView({
           onUpdateOrderType={onUpdateOrderType}
           onDeleteOrderType={onDeleteOrderType}
         />
+      </div>
+
+      {/* Sound Lab Panel */}
+      <div className="panel" id="sound-lab-panel">
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 10,
+            flexWrap: 'wrap',
+            marginBottom: 12,
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Volume2 size={18} style={{ color: 'var(--accent-cyan)' }} />
+            <h2 className="panel-title" style={{ margin: 0 }}>
+              終端機音效試聽室（12 組獨立音效檔）
+            </h2>
+          </div>
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={stopPreviewSound}
+          >
+            <Square size={12} />
+            停止播放
+          </button>
+        </div>
+        <p style={{ margin: '0 0 12px', fontSize: 13, color: 'var(--text-secondary)' }}>
+          可單獨試聽或直接開啟 MP3 檔案檢視每一組音效（LV.1–2 無額外歡呼層，LV.3–10 依難度漸進加強）。
+        </p>
+        <div className="sound-lab-grid">
+          {SOUND_CATALOG.map((item) => (
+            <div key={item.id} className="sound-lab-row" data-sound-id={item.id}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontWeight: 700, fontSize: 13 }}>{item.label}</div>
+                <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                  {item.description}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => playSoundById(item.id)}
+                >
+                  <Play size={12} />
+                  試聽
+                </button>
+                <a
+                  href={getSoundUrl(item.fileName)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn btn-ghost btn-sm"
+                  title={`開啟 ${item.fileName}`}
+                >
+                  <ExternalLink size={12} />
+                  MP3
+                </a>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
 
       {/* Cloud Sync Panel */}

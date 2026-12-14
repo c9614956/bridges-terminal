@@ -53,6 +53,10 @@ import {
   formatCountdownHint,
   formatTaiwanDateTime,
 } from '../lib/taiwanTime';
+import {
+  playOrderCollapseSound,
+  playOrderExpandSound,
+} from '../lib/soundEffects';
 import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
@@ -321,7 +325,13 @@ export function OrderBoardView({
     ) {
       onMarkOrderRead(order.id);
     }
-    setSelectedOrderId((prev) => (prev === order.id ? null : order.id));
+    const isClosing = selectedOrderId === order.id;
+    if (isClosing) {
+      playOrderCollapseSound();
+    } else {
+      playOrderExpandSound();
+    }
+    setSelectedOrderId(isClosing ? null : order.id);
   }
 
   function handleToggleUnitGroup(unitKey: string, groupOrders: Order[]) {
@@ -424,7 +434,10 @@ export function OrderBoardView({
         }
         onClick={
           inlineMobile
-            ? () => setSelectedOrderId(null)
+            ? () => {
+                playOrderCollapseSound();
+                setSelectedOrderId(null);
+              }
             : isUnread
               ? () => onMarkOrderRead(order.id)
               : undefined

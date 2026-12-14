@@ -1,6 +1,126 @@
+import { clampDifficultyLevel } from './celebrationConfig';
+
 const MUTE_STORAGE_KEY = 'bridges_terminal_muted';
 
+export type SoundAssetId =
+  | 'ui_expand'
+  | 'ui_collapse'
+  | 'order_accept_1bar'
+  | 'order_complete_2bar'
+  | 'cheer_lv03'
+  | 'cheer_lv04'
+  | 'cheer_lv05'
+  | 'cheer_lv06'
+  | 'cheer_lv07'
+  | 'cheer_lv08'
+  | 'cheer_lv09'
+  | 'cheer_lv10';
+
+export interface SoundCatalogItem {
+  id: SoundAssetId;
+  fileName: string;
+  label: string;
+  category: 'ui' | 'music' | 'cheer';
+  description: string;
+}
+
+export const SOUND_CATALOG: readonly SoundCatalogItem[] = [
+  {
+    id: 'ui_expand',
+    fileName: 'ui_expand.mp3',
+    label: '點開訂單（科幻提升感）',
+    category: 'ui',
+    description: '死亡擱淺風格全息展開上升掃頻音效',
+  },
+  {
+    id: 'ui_collapse',
+    fileName: 'ui_collapse.mp3',
+    label: '縮小訂單（科幻降低感）',
+    category: 'ui',
+    description: '死亡擱淺風格全息收合下降掃頻音效',
+  },
+  {
+    id: 'order_accept_1bar',
+    fileName: 'order_accept_1bar.mp3',
+    label: '承接訂單（1 小節遊戲樂句）',
+    category: 'music',
+    description: '接取任務時的 1 小節冒險遊戲感音樂',
+  },
+  {
+    id: 'order_complete_2bar',
+    fileName: 'order_complete_2bar.mp3',
+    label: '完成結案（2 小節遊戲樂句）',
+    category: 'music',
+    description: '交付結案時的 2 小節凱旋遊戲感音樂',
+  },
+  {
+    id: 'cheer_lv03',
+    fileName: 'cheer_lv03.mp3',
+    label: 'LV.3 慶祝層：零星掌聲',
+    category: 'cheer',
+    description: '非常零星輕柔的 1～2 人掌聲（LV.1–2 無額外歡呼）',
+  },
+  {
+    id: 'cheer_lv04',
+    fileName: 'cheer_lv04.mp3',
+    label: 'LV.4 慶祝層：掌聲稍加強',
+    category: 'cheer',
+    description: '約 4～5 人的輕快掌聲',
+  },
+  {
+    id: 'cheer_lv05',
+    fileName: 'cheer_lv05.mp3',
+    label: 'LV.5 慶祝層：掌聲更加強',
+    category: 'cheer',
+    description: '約 10 人規模的熱情掌聲',
+  },
+  {
+    id: 'cheer_lv06',
+    fileName: 'cheer_lv06.mp3',
+    label: 'LV.6 慶祝層：掌聲＋輕量泡泡聲',
+    category: 'cheer',
+    description: '飽滿掌聲搭配清脆「波波波」泡泡破掉聲',
+  },
+  {
+    id: 'cheer_lv07',
+    fileName: 'cheer_lv07.mp3',
+    label: 'LV.7 慶祝層：掌聲＋泡泡聲增強',
+    category: 'cheer',
+    description: '更熱烈的掌聲與較密集的立體聲泡泡聲',
+  },
+  {
+    id: 'cheer_lv08',
+    fileName: 'cheer_lv08.mp3',
+    label: 'LV.8 慶祝層：掌聲＋泡泡聲再加強',
+    category: 'cheer',
+    description: '高能量掌聲與連發清脆泡泡破掉聲',
+  },
+  {
+    id: 'cheer_lv09',
+    fileName: 'cheer_lv09.mp3',
+    label: 'LV.9 慶祝層：驚呼與交頭接耳',
+    category: 'cheer',
+    description: '熱烈掌聲＋泡泡聲＋人群驚呼與交頭接耳讚嘆聲',
+  },
+  {
+    id: 'cheer_lv10',
+    fileName: 'cheer_lv10.mp3',
+    label: 'LV.10 慶祝層：盛大歡呼最高規格',
+    category: 'cheer',
+    description: 'LV.9 全面加強版：盛大掌聲、泡泡雨、強烈驚呼與熱烈喝采',
+  },
+];
+
 let sharedAudioCtx: AudioContext | null = null;
+const activeCelebrationAudios = new Set<HTMLAudioElement>();
+const activeCelebrationTimers = new Set<number>();
+let activePreviewAudio: HTMLAudioElement | null = null;
+
+export function getSoundUrl(fileName: string): string {
+  const base = import.meta.env.BASE_URL || '/';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+  return `${normalizedBase}sounds/${fileName}`;
+}
 
 export function isSoundMuted(): boolean {
   try {
@@ -13,6 +133,10 @@ export function isSoundMuted(): boolean {
 export function setSoundMuted(muted: boolean): void {
   try {
     window.localStorage.setItem(MUTE_STORAGE_KEY, muted ? 'true' : 'false');
+    if (muted) {
+      stopCelebrationSounds();
+      stopPreviewSound();
+    }
   } catch {
     // Ignore storage errors in restricted environments
   }
@@ -68,60 +192,170 @@ function scheduleTone(
   osc.stop(endTime + 0.02);
 }
 
+function playAudioFile(
+  fileName: string,
+  volume: number,
+  trackAsCelebration = false,
+): HTMLAudioElement | null {
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+  if (isSoundMuted()) return null;
+
+  try {
+    const audio = new Audio(getSoundUrl(fileName));
+    audio.volume = Math.max(0, Math.min(1, volume));
+    if (trackAsCelebration) {
+      activeCelebrationAudios.add(audio);
+      const cleanup = () => {
+        activeCelebrationAudios.delete(audio);
+      };
+      audio.addEventListener('ended', cleanup, { once: true });
+      audio.addEventListener('error', cleanup, { once: true });
+    }
+    const playPromise = audio.play();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch(() => {
+        if (trackAsCelebration) {
+          activeCelebrationAudios.delete(audio);
+        }
+      });
+    }
+    return audio;
+  } catch {
+    return null;
+  }
+}
+
+export function stopCelebrationSounds(): void {
+  for (const timerId of activeCelebrationTimers) {
+    window.clearTimeout(timerId);
+  }
+  activeCelebrationTimers.clear();
+  for (const audio of activeCelebrationAudios) {
+    try {
+      audio.pause();
+      audio.currentTime = 0;
+    } catch {
+      // Ignore cleanup errors
+    }
+  }
+  activeCelebrationAudios.clear();
+}
+
+export function stopPreviewSound(): void {
+  if (!activePreviewAudio) return;
+  try {
+    activePreviewAudio.pause();
+    activePreviewAudio.currentTime = 0;
+  } catch {
+    // Ignore
+  }
+  activePreviewAudio = null;
+}
+
 /**
- * Crisp ascending two-tone Bridges terminal chirp when accepting an order.
+ * Play a single catalog sound in the Settings Sound Lab (respects mute? No, user explicitly clicks audition; still skips if muted only if desired — we allow auditioning directly unless muted).
+ */
+export function playSoundById(soundId: SoundAssetId): void {
+  const item = SOUND_CATALOG.find((s) => s.id === soundId);
+  if (!item) return;
+  stopPreviewSound();
+  if (typeof window === 'undefined' || typeof Audio === 'undefined') return;
+  try {
+    const audio = new Audio(getSoundUrl(item.fileName));
+    audio.volume = 0.88;
+    activePreviewAudio = audio;
+    audio.addEventListener(
+      'ended',
+      () => {
+        if (activePreviewAudio === audio) {
+          activePreviewAudio = null;
+        }
+      },
+      { once: true },
+    );
+    void audio.play().catch(() => {});
+  } catch {
+    // Fail silently
+  }
+}
+
+/**
+ * Death Stranding holographic sci-fi ascending sound when expanding an order.
+ */
+export function playOrderExpandSound(): void {
+  playAudioFile('ui_expand.mp3', 0.72);
+}
+
+/**
+ * Death Stranding holographic sci-fi descending sound when collapsing an order.
+ */
+export function playOrderCollapseSound(): void {
+  playAudioFile('ui_collapse.mp3', 0.68);
+}
+
+/**
+ * 1-bar game quest-accepted musical motif when accepting an order.
  */
 export function playAcceptSound(): void {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
-    scheduleTone(ctx, 523.25, 0, 0.09, 'triangle', 0.11);
-    scheduleTone(ctx, 783.99, 0.085, 0.14, 'triangle', 0.12);
-  } catch {
-    // Fail silently if audio playback is blocked or unsupported
+  playAudioFile('order_accept_1bar.mp3', 0.82);
+}
+
+/**
+ * 2-bar game mission-clear fanfare + LV.3..LV.10 progressive crowd celebration layer.
+ * LV.1 and LV.2 play ONLY the 2-bar music with no extra cheer layer.
+ */
+export function playCompleteFanfare(difficulty = 1): void {
+  stopCelebrationSounds();
+  const lv = clampDifficultyLevel(difficulty);
+
+  // Subtle volume scaling on the base 2-bar fanfare so LV.1-2 feel lighter and LV.8-10 grander
+  const musicVol = 0.66 + ((lv - 1) / 9) * 0.24;
+  playAudioFile('order_complete_2bar.mp3', musicVol, true);
+
+  if (lv >= 3) {
+    const cheerFile = `cheer_lv${String(lv).padStart(2, '0')}.mp3`;
+    const cheerVol = 0.55 + ((lv - 3) / 7) * 0.37;
+    const timerId = window.setTimeout(() => {
+      activeCelebrationTimers.delete(timerId);
+      playAudioFile(cheerFile, cheerVol, true);
+    }, 180);
+    activeCelebrationTimers.add(timerId);
   }
 }
 
 /**
- * Warm ascending Bridges delivery completion chord arpeggio.
+ * Soft pitched chime during accelerating Likes counter roll-up, scaled to LV.1..LV.10.
  */
-export function playCompleteFanfare(): void {
+export function playLikeTickSound(progress: number, difficulty = 5): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    scheduleTone(ctx, 523.25, 0, 0.11, 'sine', 0.11);
-    scheduleTone(ctx, 659.25, 0.08, 0.11, 'sine', 0.11);
-    scheduleTone(ctx, 783.99, 0.16, 0.12, 'sine', 0.12);
-    scheduleTone(ctx, 1046.5, 0.24, 0.22, 'triangle', 0.13);
-  } catch {
-    // Fail silently
-  }
-}
-
-/**
- * Soft pitched chime during accelerating Likes counter roll-up.
- */
-export function playLikeTickSound(progress: number): void {
-  try {
-    const ctx = getAudioContext();
-    if (!ctx) return;
+    const lv = clampDifficultyLevel(difficulty);
     const clamped = Math.max(0, Math.min(1, progress));
-    const freq = 680 + clamped * 440;
-    scheduleTone(ctx, freq, 0, 0.06, 'sine', 0.055);
+    const lvNorm = (lv - 1) / 9;
+    const freq = 620 + lvNorm * 140 + clamped * (280 + lvNorm * 240);
+    const peakGain = 0.024 + lvNorm * 0.044;
+    scheduleTone(ctx, freq, 0, 0.055, lv >= 6 ? 'triangle' : 'sine', peakGain);
   } catch {
     // Fail silently
   }
 }
 
 /**
- * Crisp resonant chord when Likes counter reaches its final total.
+ * Crisp resonant chord when Likes counter reaches its final total, scaled to LV.1..LV.10.
  */
-export function playSettlementFinishSound(): void {
+export function playSettlementFinishSound(difficulty = 5): void {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
-    scheduleTone(ctx, 880, 0, 0.28, 'triangle', 0.11);
-    scheduleTone(ctx, 1318.51, 0.03, 0.34, 'sine', 0.12);
+    const lv = clampDifficultyLevel(difficulty);
+    const lvNorm = (lv - 1) / 9;
+    const gain = 0.065 + lvNorm * 0.065;
+    scheduleTone(ctx, 880, 0, 0.24 + lvNorm * 0.14, 'triangle', gain);
+    scheduleTone(ctx, 1318.51, 0.03, 0.28 + lvNorm * 0.16, 'sine', gain);
+    if (lv >= 6) {
+      scheduleTone(ctx, 1760, 0.06, 0.32, 'sine', gain * 0.72);
+    }
   } catch {
     // Fail silently
   }
