@@ -3251,33 +3251,40 @@ button {
   pointer-events: none;
   overflow: hidden;
   border-radius: inherit;
-  /* Fade in smoothly across the right half of the compact row */
+  /* Smooth right-side glow with zero mid-card seam */
   background: linear-gradient(
     90deg,
-    transparent 34%,
-    var(--wave-glow-mid, rgba(94, 184, 148, 0.08)) 64%,
+    transparent 0%,
+    transparent 24%,
+    var(--wave-glow-mid, rgba(94, 184, 148, 0.08)) 58%,
     var(--wave-glow-end, rgba(94, 184, 148, 0.22)) 100%
   );
   -webkit-mask-image: linear-gradient(
     90deg,
-    transparent 24%,
-    rgba(0, 0, 0, 0.55) 52%,
-    #000 78%
+    transparent 0%,
+    transparent 18%,
+    rgba(0, 0, 0, 0.08) 32%,
+    rgba(0, 0, 0, 0.36) 48%,
+    rgba(0, 0, 0, 0.78) 68%,
+    #000 86%
   );
   mask-image: linear-gradient(
     90deg,
-    transparent 24%,
-    rgba(0, 0, 0, 0.55) 52%,
-    #000 78%
+    transparent 0%,
+    transparent 18%,
+    rgba(0, 0, 0, 0.08) 32%,
+    rgba(0, 0, 0, 0.36) 48%,
+    rgba(0, 0, 0, 0.78) 68%,
+    #000 86%
   );
 }
 
 .compact-series-wave-svg {
   position: absolute;
-  top: -12%;
-  right: -12%;
-  width: 78%;
-  height: 124%;
+  top: -10%;
+  left: -6%;
+  width: 112%;
+  height: 120%;
   display: block;
 }
 
@@ -3298,57 +3305,57 @@ button {
 }
 
 .ps-wave-1 {
-  animation: psWaveDriftA 8.5s ease-in-out infinite alternate;
+  animation: psWaveDriftA 5.2s ease-in-out infinite alternate;
 }
 
 .ps-wave-2 {
-  opacity: 0.82;
-  animation: psWaveDriftB 10.5s ease-in-out infinite alternate;
+  opacity: 0.84;
+  animation: psWaveDriftB 6.4s ease-in-out infinite alternate;
 }
 
 .ps-wave-3 {
-  opacity: 0.72;
-  animation: psWaveDriftC 7.4s ease-in-out infinite alternate;
+  opacity: 0.74;
+  animation: psWaveDriftC 4.4s ease-in-out infinite alternate;
 }
 
 .ps-wave-4 {
-  opacity: 0.64;
-  animation: psWaveDriftD 12s ease-in-out infinite alternate;
+  opacity: 0.66;
+  animation: psWaveDriftD 5.8s ease-in-out infinite alternate;
 }
 
 @keyframes psWaveDriftA {
   0% {
-    transform: translate3d(-8px, 2px, 0) scaleY(0.96);
+    transform: translate3d(-10px, 2px, 0) scaleY(0.94);
   }
   100% {
-    transform: translate3d(10px, -3px, 0) scaleY(1.06);
+    transform: translate3d(12px, -3px, 0) scaleY(1.08);
   }
 }
 
 @keyframes psWaveDriftB {
   0% {
-    transform: translate3d(10px, -2px, 0) scaleY(1.05);
+    transform: translate3d(12px, -2px, 0) scaleY(1.07);
   }
   100% {
-    transform: translate3d(-10px, 3px, 0) scaleY(0.94);
+    transform: translate3d(-12px, 3px, 0) scaleY(0.92);
   }
 }
 
 @keyframes psWaveDriftC {
   0% {
-    transform: translate3d(-6px, -3px, 0) scaleY(0.95);
+    transform: translate3d(-9px, -3px, 0) scaleY(0.93);
   }
   100% {
-    transform: translate3d(8px, 3px, 0) scaleY(1.07);
+    transform: translate3d(11px, 3px, 0) scaleY(1.09);
   }
 }
 
 @keyframes psWaveDriftD {
   0% {
-    transform: translate3d(8px, 3px, 0) scaleY(1.04);
+    transform: translate3d(11px, 3px, 0) scaleY(1.06);
   }
   100% {
-    transform: translate3d(-9px, -2px, 0) scaleY(0.95);
+    transform: translate3d(-11px, -3px, 0) scaleY(0.93);
   }
 }
 
