@@ -15,9 +15,11 @@ import {
   Plus,
   Repeat,
   RotateCcw,
+  Search,
   Tag,
   ThumbsUp,
   Timer,
+  Trash2,
   X,
   XCircle,
   Zap,
@@ -33,6 +35,7 @@ import type {
   SeriesSummary,
   SortDirection,
   SortField,
+  TerminalMode,
   Unit,
 } from '../types/domain';
 import {
@@ -41,10 +44,12 @@ import {
   BOARD_TAB_ORDER,
   CLOSED_STATUSES,
   getDifficultyColor,
+  PORTER_TAB_ORDER,
 } from '../lib/constants';
 import {
   computeSeriesSummary,
   evaluateBonusLikes,
+  getSoftDeleteRemainingLabel,
   groupOrdersByUnit,
   sortOrders,
 } from '../lib/orderEngine';
@@ -100,6 +105,7 @@ function loadSavedSortPreference(): {
 }
 
 interface OrderBoardViewProps {
+  terminalMode: TerminalMode;
   orders: Order[];
   personas: Persona[];
   units: Unit[];
@@ -126,6 +132,9 @@ interface OrderBoardViewProps {
   onResume: (orderId: string) => void;
   onCancel: (orderId: string) => void;
   onRestore: (orderId: string) => void;
+  onSoftDeleteOrder: (orderId: string) => void;
+  onRestoreDeletedOrder: (orderId: string) => void;
+  onPermanentDeleteOrder: (orderId: string) => void;
   onToggleRecurringRuleActive?: (ruleId: string, isActive: boolean) => void;
   onMarkOrderRead: (orderId: string) => void;
   onReleaseNow: (orderId: string) => void;
@@ -133,10 +142,12 @@ interface OrderBoardViewProps {
   onCloneOrder: (order: Order) => void;
   onOpenNewOrder: () => void;
   onOpenNewSeries: () => void;
+  onOpenRecurringModal: () => void;
   onOpenSeriesDetail: (seriesId: string) => void;
 }
 
 export function OrderBoardView({
+  terminalMode,
   orders,
   personas,
   units,
@@ -160,6 +171,9 @@ export function OrderBoardView({
   onResume,
   onCancel,
   onRestore,
+  onSoftDeleteOrder,
+  onRestoreDeletedOrder,
+  onPermanentDeleteOrder,
   onToggleRecurringRuleActive,
   onMarkOrderRead,
   onReleaseNow,
@@ -167,10 +181,13 @@ export function OrderBoardView({
   onCloneOrder,
   onOpenNewOrder,
   onOpenNewSeries,
+  onOpenRecurringModal,
   onOpenSeriesDetail,
 }: OrderBoardViewProps) {
+  const isAdmin = terminalMode === 'admin';
   const [activeStatus, setActiveStatus] = useState<BoardTabStatus>('available');
-  const [showFutureOrders, setShowFutureOrders] = useState(false);
+  const [showFutureOrders, setShowFutureOrders] = useState(isAdmin);
+  const [searchQuery, setSearchQuery] = useState('');
   const [filterPersonaId, setFilterPersonaId] = useState<string>('all');
   const [filterTypeId, setFilterTypeId] = useState<string>('all');
   const [sortPref, setSortPref] = useState(loadSavedSortPreference);
@@ -239,8 +256,13 @@ export function OrderBoardView({
       closed: 0,
       paused: 0,
       scheduled: 0,
+      deleted: 0,
     };
     for (const order of orders) {
+      if (order.deletedAt) {
+        counts.deleted += 1;
+        continue;
+      }
       if (CLOSED_STATUSES.includes(order.status)) {
         counts.closed += 1;
       } else if (
@@ -258,32 +280,46 @@ export function OrderBoardView({
 
   const unreadAvailableCount = useMemo(
     () =>
-      orders.filter((order) => order.status === 'available' && order.availableUnread)
-        .length,
+      orders.filter(
+        (order) => !order.deletedAt && order.status === 'available' && order.availableUnread,
+      ).length,
     [orders],
   );
 
   const unreadAcceptedCount = useMemo(
     () =>
-      orders.filter((order) => order.status === 'accepted' && order.acceptedUnread)
-        .length,
+      orders.filter(
+        (order) => !order.deletedAt && order.status === 'accepted' && order.acceptedUnread,
+      ).length,
     [orders],
   );
 
   const pausedReminderCount = tabCounts.paused + pausedRecurringRules.length;
 
   const displayedOrders = useMemo(() => {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
     const filtered = orders.filter((order) => {
-      if (activeStatus === 'closed') {
-        if (!CLOSED_STATUSES.includes(order.status)) return false;
-      } else if (order.status !== activeStatus) {
-        return false;
+      if (activeStatus === 'deleted') {
+        if (!order.deletedAt) return false;
+      } else {
+        if (order.deletedAt) return false;
+        if (activeStatus === 'closed') {
+          if (!CLOSED_STATUSES.includes(order.status)) return false;
+        } else if (order.status !== activeStatus) {
+          return false;
+        }
       }
       if (filterPersonaId !== 'all' && order.personaId !== filterPersonaId) {
         return false;
       }
       if (filterTypeId !== 'all' && order.orderTypeId !== filterTypeId) {
         return false;
+      }
+      if (normalizedQuery) {
+        const matchTitle = order.title.toLowerCase().includes(normalizedQuery);
+        const matchCode = order.orderCode.toLowerCase().includes(normalizedQuery);
+        const matchDesc = order.description.toLowerCase().includes(normalizedQuery);
+        if (!matchTitle && !matchCode && !matchDesc) return false;
       }
       return true;
     });
@@ -293,6 +329,7 @@ export function OrderBoardView({
     activeStatus,
     filterPersonaId,
     filterTypeId,
+    searchQuery,
     sortBy,
     sortDirection,
     personas,
@@ -323,9 +360,13 @@ export function OrderBoardView({
   const desktopDetailOrder = selectedOrder ?? closingOrder;
 
   const activeMeta = BOARD_TAB_META[activeStatus];
-  const visibleTabs: BoardTabStatus[] = showFutureOrders
-    ? [...BOARD_TAB_ORDER, 'scheduled']
-    : BOARD_TAB_ORDER;
+  const visibleTabs: BoardTabStatus[] = isAdmin
+    ? [
+        ...BOARD_TAB_ORDER,
+        ...(showFutureOrders ? (['scheduled'] as BoardTabStatus[]) : []),
+        'deleted',
+      ]
+    : PORTER_TAB_ORDER;
 
   function clearCloseTimer() {
     if (closeTimerRef.current !== null) {
@@ -658,192 +699,225 @@ export function OrderBoardView({
             </div>
           </div>
 
+          {order.deletedAt && (
+            <div className="trash-retention-banner">
+              <Trash2 size={14} />
+              <span>
+                已移至已刪除（{formatTaiwanDateTime(order.deletedAt)}）·{' '}
+                <strong>{getSoftDeleteRemainingLabel(order.deletedAt)}</strong> ·
+                原狀態：{orderStatusMeta.label}
+              </span>
+            </div>
+          )}
+
           <div className="order-card-footer">
             <div
               className="order-actions"
               onClick={(e) => e.stopPropagation()}
             >
-              {order.status === 'scheduled' && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={isBusy}
-                    onClick={() => onReleaseNow(order.id)}
-                  >
-                    <Play size={13} />
-                    立即釋出
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-action="cancel-order"
-                    disabled={isBusy}
-                    onClick={() => onCancel(order.id)}
-                  >
-                    <XCircle size={13} />
-                    取消訂單
-                  </button>
-                </>
-              )}
-
-              {order.status === 'available' && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={isBusy}
-                    onClick={() => onAccept(order.id)}
-                  >
-                    承接訂單
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-action="pause-order"
-                    disabled={isBusy}
-                    onClick={() => onPause(order.id)}
-                  >
-                    <Pause size={13} />
-                    暫停
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-action="cancel-order"
-                    disabled={isBusy}
-                    onClick={() => onCancel(order.id)}
-                  >
-                    <XCircle size={13} />
-                    取消訂單
-                  </button>
-                </>
-              )}
-
-              {order.status === 'accepted' && (
+              {order.deletedAt ? (
                 <>
                   <button
                     type="button"
                     className="btn btn-success btn-sm"
+                    data-action="restore-deleted-order"
                     disabled={isBusy}
-                    onClick={() => onComplete(order.id)}
-                  >
-                    <CheckCircle2 size={14} />
-                    交付結案
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={isBusy}
-                    onClick={() => onReturn(order.id)}
+                    onClick={() => onRestoreDeletedOrder(order.id)}
                   >
                     <RotateCcw size={14} />
-                    退回待承接
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-action="pause-order"
-                    disabled={isBusy}
-                    onClick={() => onPause(order.id)}
-                  >
-                    <Pause size={13} />
-                    暫停
+                    恢復訂單
                   </button>
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
+                    data-action="permanent-delete-order"
                     disabled={isBusy}
-                    onClick={() => onFail(order.id)}
+                    onClick={() => onPermanentDeleteOrder(order.id)}
                   >
-                    <XCircle size={14} />
-                    宣告失敗
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-action="cancel-order"
-                    disabled={isBusy}
-                    onClick={() => onCancel(order.id)}
-                  >
-                    取消訂單
+                    <Trash2 size={14} />
+                    立即永久刪除
                   </button>
                 </>
-              )}
-
-              {order.status === 'paused' && (
+              ) : !isAdmin ? (
                 <>
+                  {/* Blue Porter Mode: Pure task execution + rollback only (NO pause/cancel/edit/delete) */}
+                  {order.status === 'available' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={isBusy}
+                      onClick={() => onAccept(order.id)}
+                    >
+                      承接訂單
+                    </button>
+                  )}
+
+                  {order.status === 'accepted' && (
+                    <>
+                      <button
+                        type="button"
+                        className="btn btn-success btn-sm"
+                        disabled={isBusy}
+                        onClick={() => onComplete(order.id)}
+                      >
+                        <CheckCircle2 size={14} />
+                        交付結案
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={isBusy}
+                        onClick={() => onReturn(order.id)}
+                      >
+                        <RotateCcw size={14} />
+                        退回待承接
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-danger btn-sm"
+                        disabled={isBusy}
+                        onClick={() => onFail(order.id)}
+                      >
+                        <XCircle size={14} />
+                        宣告失敗
+                      </button>
+                    </>
+                  )}
+
+                  {order.status === 'completed' && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-action="reopen-order"
+                      disabled={isBusy}
+                      onClick={() => onReopen(order.id)}
+                    >
+                      <RotateCcw size={14} />
+                      退回已承接
+                    </button>
+                  )}
+
+                  {order.status === 'failed' && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-action="restore-order"
+                      disabled={isBusy}
+                      onClick={() => onRestore(order.id)}
+                    >
+                      <RotateCcw size={14} />
+                      退回已承接
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  {/* Orange Admin Mode: Management only (NO accept/complete; CAN edit/pause/cancel/clone/delete) */}
+                  {order.status === 'scheduled' && (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={isBusy}
+                      onClick={() => onReleaseNow(order.id)}
+                    >
+                      <Play size={13} />
+                      立即釋出
+                    </button>
+                  )}
+
+                  {order.status === 'paused' && (
+                    <button
+                      type="button"
+                      className="btn btn-success btn-sm"
+                      data-action="resume-order"
+                      disabled={isBusy}
+                      onClick={() => onResume(order.id)}
+                    >
+                      <Play size={13} />
+                      恢復至待承接
+                    </button>
+                  )}
+
+                  {order.status === 'cancelled' && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-action="restore-order"
+                      disabled={isBusy}
+                      onClick={() => onRestore(order.id)}
+                    >
+                      <RotateCcw size={14} />
+                      恢復至待承接
+                    </button>
+                  )}
+
+                  {isEditable && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-action="edit-order"
+                      disabled={isBusy}
+                      onClick={() => onEditOrder(order)}
+                    >
+                      <Edit3 size={13} />
+                      編輯
+                    </button>
+                  )}
+
+                  {(order.status === 'available' || order.status === 'accepted') && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-action="pause-order"
+                      disabled={isBusy}
+                      onClick={() => onPause(order.id)}
+                    >
+                      <Pause size={13} />
+                      暫停
+                    </button>
+                  )}
+
+                  {(order.status === 'scheduled' ||
+                    order.status === 'available' ||
+                    order.status === 'accepted' ||
+                    order.status === 'paused') && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      data-action="cancel-order"
+                      disabled={isBusy}
+                      onClick={() => onCancel(order.id)}
+                    >
+                      <XCircle size={13} />
+                      取消訂單
+                    </button>
+                  )}
+
+                  {(CLOSED_STATUSES.includes(order.status) ||
+                    order.status === 'completed') && (
+                    <button
+                      type="button"
+                      className="btn btn-amber btn-sm"
+                      data-action="clone-order"
+                      disabled={isBusy}
+                      onClick={() => onCloneOrder(order)}
+                    >
+                      <CopyPlus size={14} />
+                      複製重發
+                    </button>
+                  )}
+
                   <button
                     type="button"
-                    className="btn btn-success btn-sm"
-                    data-action="resume-order"
+                    className="btn btn-danger btn-sm"
+                    data-action="soft-delete-order"
                     disabled={isBusy}
-                    onClick={() => onResume(order.id)}
+                    onClick={() => onSoftDeleteOrder(order.id)}
                   >
-                    <Play size={13} />
-                    恢復至待承接
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    data-action="cancel-order"
-                    disabled={isBusy}
-                    onClick={() => onCancel(order.id)}
-                  >
-                    <XCircle size={13} />
-                    取消訂單
+                    <Trash2 size={13} />
+                    刪除
                   </button>
                 </>
-              )}
-
-              {order.status === 'completed' && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  data-action="reopen-order"
-                  disabled={isBusy}
-                  onClick={() => onReopen(order.id)}
-                >
-                  <RotateCcw size={14} />
-                  退回已承接
-                </button>
-              )}
-
-              {(order.status === 'failed' || order.status === 'cancelled') && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  data-action="restore-order"
-                  disabled={isBusy}
-                  onClick={() => onRestore(order.id)}
-                >
-                  <RotateCcw size={14} />
-                  {order.status === 'failed' ? '退回已承接' : '恢復至待承接'}
-                </button>
-              )}
-
-              {isEditable && (
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  disabled={isBusy}
-                  onClick={() => onEditOrder(order)}
-                >
-                  <Edit3 size={13} />
-                  編輯
-                </button>
-              )}
-
-              {CLOSED_STATUSES.includes(order.status) && (
-                <button
-                  type="button"
-                  className="btn btn-amber btn-sm"
-                  disabled={isBusy}
-                  onClick={() => onCloneOrder(order)}
-                >
-                  <CopyPlus size={14} />
-                  複製重發
-                </button>
               )}
             </div>
 
@@ -863,6 +937,9 @@ export function OrderBoardView({
 
   function renderCompactOrderSlot(order: Order) {
     const orderType = typeById.get(order.orderTypeId);
+    const orderSeriesSummary = order.seriesId
+      ? seriesSummaryById.get(order.seriesId)
+      : undefined;
     const isSelected = selectedOrder?.id === order.id;
     const isClosingInline = closingOrder?.id === order.id;
     const showInlineDetail = isSelected || isClosingInline;
@@ -878,7 +955,9 @@ export function OrderBoardView({
           type="button"
           className={`order-compact-row status-${order.status}${closedBandClass}${
             showInlineDetail ? ' selected' : ''
-          }${isUnread ? ' unread-order' : ''}`}
+          }${isUnread ? ' unread-order' : ''}${
+            orderSeriesSummary ? ' has-series-subtitle' : ''
+          }`}
           data-order-code={order.orderCode}
           aria-expanded={isSelected}
           title={
@@ -900,11 +979,21 @@ export function OrderBoardView({
             }}
             title={orderType?.name ?? '未分類'}
           />
-          <span className="compact-order-title">{order.title}</span>
-          {(order.seriesId || order.recurringRuleId) && (
+          <span className="compact-order-title-stack">
+            {orderSeriesSummary && (
+              <span className="compact-series-subtitle">
+                <Layers size={11} aria-hidden="true" />
+                <span className="compact-series-subtitle-text">
+                  系列 {order.seriesPosition}/{orderSeriesSummary.totalCount} ·{' '}
+                  {orderSeriesSummary.series.title}
+                </span>
+              </span>
+            )}
+            <span className="compact-order-title">{order.title}</span>
+          </span>
+          {order.recurringRuleId && (
             <span className="compact-origin-icons" aria-hidden="true">
-              {order.seriesId && <Layers size={13} />}
-              {order.recurringRuleId && <Repeat size={13} />}
+              <Repeat size={13} />
             </span>
           )}
           <span className="compact-timer-slot" aria-hidden={!order.isTimed}>
@@ -944,57 +1033,106 @@ export function OrderBoardView({
 
   return (
     <section aria-labelledby="board-heading">
-      <div className="page-header">
-        <div>
-          <div className="page-eyebrow">DELIVERY TERMINAL // ORDERS</div>
-          <h1 id="board-heading" className="page-title">
-            任務終端機 // 配送訂單清單
-          </h1>
-          <p className="page-subtitle">{activeMeta.description}</p>
+      {!isAdmin ? (
+        <div className="page-header">
+          <div>
+            <div className="page-eyebrow">DELIVERY TERMINAL // PORTER OPS</div>
+            <h1 id="board-heading" className="page-title">
+              訂單終端機
+            </h1>
+            <p className="page-subtitle">{activeMeta.description}</p>
+          </div>
         </div>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center' }}>
-          <button
-            type="button"
-            id="toggle-show-future-orders"
-            className={`future-toggle-btn ${showFutureOrders ? 'active' : ''}`}
-            aria-pressed={showFutureOrders}
-            onClick={handleToggleFutureOrders}
-          >
-            {showFutureOrders ? <Eye size={15} /> : <EyeOff size={15} />}
-            <span>顯示未來訂單</span>
-            <span className="tab-count">{tabCounts.scheduled}</span>
-          </button>
-          <button
-            type="button"
-            id="btn-open-series-list"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setSeriesListOpen(true)}
-          >
-            <Layers size={15} />
-            <span>系列總覽</span>
-            <span className="tab-count">{series.length}</span>
-          </button>
-          <button
-            type="button"
-            id="btn-new-series-order"
-            className="btn btn-primary"
-            onClick={onOpenNewSeries}
-          >
-            <Layers size={15} />
-            開立系列訂單
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={onOpenNewOrder}
-          >
-            <Plus size={16} />
-            開立新訂單
-          </button>
-        </div>
-      </div>
+      ) : (
+        <div className="admin-command-deck" id="admin-order-command-deck">
+          <div className="admin-deck-header">
+            <div>
+              <div className="page-eyebrow">ORDER MANAGEMENT // DISPATCH CONSOLE</div>
+              <h1 id="board-heading" className="page-title">
+                訂單管理
+              </h1>
+              <p className="page-subtitle">{activeMeta.description}</p>
+            </div>
+          </div>
 
-      {/* Status Tabs (5 Core + Conditional Scheduled Tab) */}
+          {/* Primary Hero Buttons (Largest & Most Prominent) */}
+          <div className="admin-hero-actions">
+            <button
+              type="button"
+              id="admin-btn-new-order"
+              className="admin-hero-btn"
+              onClick={onOpenNewOrder}
+            >
+              <span className="admin-hero-icon">
+                <Plus size={24} />
+              </span>
+              <span className="admin-hero-copy">
+                <span className="admin-hero-title">開立新訂單</span>
+                <span className="admin-hero-sub">建立單筆委託任務與獎懲規則</span>
+              </span>
+            </button>
+            <button
+              type="button"
+              id="admin-btn-new-series"
+              className="admin-hero-btn"
+              onClick={onOpenNewSeries}
+            >
+              <span className="admin-hero-icon">
+                <Layers size={24} />
+              </span>
+              <span className="admin-hero-copy">
+                <span className="admin-hero-title">開立系列訂單</span>
+                <span className="admin-hero-sub">一次規劃多步驟連動任務鏈與完工加碼</span>
+              </span>
+            </button>
+          </div>
+
+          {/* Secondary Action Buttons */}
+          <div className="admin-secondary-actions">
+            <button
+              type="button"
+              id="btn-open-series-list"
+              className="admin-secondary-btn"
+              onClick={() => setSeriesListOpen(true)}
+            >
+              <Layers size={16} />
+              <span>系列編輯</span>
+              <span className="tab-count">{series.length}</span>
+            </button>
+            <button
+              type="button"
+              id="btn-open-recurring-modal"
+              className="admin-secondary-btn"
+              onClick={onOpenRecurringModal}
+            >
+              <Repeat size={16} />
+              <span>週期訂單</span>
+              <span className="tab-count">{recurringRules.length}</span>
+              {pausedRecurringRules.length > 0 && (
+                <span
+                  className="unread-dot-badge"
+                  aria-label={`已暫停週期排程 ${pausedRecurringRules.length} 筆`}
+                >
+                  {pausedRecurringRules.length}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              id="toggle-show-future-orders"
+              className={`future-toggle-btn ${showFutureOrders ? 'active' : ''}`}
+              aria-pressed={showFutureOrders}
+              onClick={handleToggleFutureOrders}
+            >
+              {showFutureOrders ? <Eye size={15} /> : <EyeOff size={15} />}
+              <span>顯示未來訂單</span>
+              <span className="tab-count">{tabCounts.scheduled}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Status Tabs */}
       <div className="status-tabs" role="tablist" aria-label="訂單狀態分類">
         {visibleTabs.map((statusKey) => {
           const meta = BOARD_TAB_META[statusKey];
@@ -1009,12 +1147,15 @@ export function OrderBoardView({
               type="button"
               role="tab"
               aria-selected={activeStatus === statusKey}
-              className={`status-tab ${activeStatus === statusKey ? 'active' : ''}`}
+              className={`status-tab ${activeStatus === statusKey ? 'active' : ''}${
+                statusKey === 'deleted' ? ' status-tab-trash' : ''
+              }`}
               onClick={() => {
                 setActiveStatus(statusKey);
                 setSelectedOrderId(null);
               }}
             >
+              {statusKey === 'deleted' && <Trash2 size={14} />}
               <span>{meta.label}</span>
               <span className="tab-count">{tabCount}</span>
               {statusKey === 'available' && unreadAvailableCount > 0 && (
@@ -1052,6 +1193,20 @@ export function OrderBoardView({
       {/* Filter & Sort Toolbar */}
       <div className="toolbar">
         <div className="toolbar-group">
+          {isAdmin && (
+            <div className="toolbar-search-wrap">
+              <Search size={14} className="toolbar-search-icon" />
+              <input
+                id="admin-order-search-input"
+                type="search"
+                className="input-control toolbar-search-input"
+                placeholder="搜尋編號、標題或內容..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+              />
+            </div>
+          )}
+
           <span className="toolbar-label">篩選</span>
           <select
             id="filter-persona-select"
@@ -1087,15 +1242,17 @@ export function OrderBoardView({
             ))}
           </select>
 
-          <button
-            type="button"
-            id="btn-manage-order-types"
-            className="btn btn-ghost btn-sm"
-            onClick={() => setTypeModalOpen(true)}
-          >
-            <Tag size={14} />
-            自訂訂單類型
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              id="btn-manage-order-types"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setTypeModalOpen(true)}
+            >
+              <Tag size={14} />
+              自訂訂單類型
+            </button>
+          )}
         </div>
 
         <div className="toolbar-group">
@@ -1247,7 +1404,7 @@ export function OrderBoardView({
             <p style={{ margin: '0 0 12px', fontSize: 16 }}>
               「{activeMeta.label}」目前沒有符合條件的訂單。
             </p>
-            {activeStatus === 'available' && (
+            {isAdmin && activeStatus === 'available' && (
               <button
                 type="button"
                 className="btn btn-primary btn-sm"
@@ -1326,9 +1483,9 @@ export function OrderBoardView({
           <div className="modal-dialog">
             <div className="modal-header">
               <div>
-                <div className="page-eyebrow">ORDER SERIES DIRECTORY</div>
+                <div className="page-eyebrow">ORDER SERIES EDITOR</div>
                 <h2 id="series-directory-title" className="modal-title">
-                  系列訂單總覽
+                  系列編輯
                 </h2>
               </div>
               <button

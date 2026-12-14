@@ -360,13 +360,13 @@ export function playCompleteFanfare(difficulty = 1): void {
   stopCelebrationSounds();
   const lv = clampDifficultyLevel(difficulty);
 
-  // Music sits softly below the crowd applause/chatter celebration layers
-  const musicVol = 0.48 + ((lv - 1) / 9) * 0.14;
+  // Music is primary; crowd applause/chatter/cheers stay subtle in the background
+  const musicVol = 0.88 + ((lv - 1) / 9) * 0.1;
   playAudioFile('order_complete_2bar.mp3', musicVol, true, false);
 
   if (lv >= 3) {
     const cheerFile = `cheer_lv${String(lv).padStart(2, '0')}.mp3`;
-    const cheerVol = 0.84 + ((lv - 3) / 7) * 0.16;
+    const cheerVol = 0.24 + ((lv - 3) / 7) * 0.2;
     const timerId = window.setTimeout(() => {
       activeCelebrationTimers.delete(timerId);
       playAudioFile(cheerFile, cheerVol, true, true);

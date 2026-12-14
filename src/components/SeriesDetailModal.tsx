@@ -27,6 +27,7 @@ import type {
   OrderType,
   Persona,
   SeriesSummary,
+  TerminalMode,
   Unit,
 } from '../types/domain';
 import { ALL_STATUS_META, MAX_SERIES_STEPS } from '../lib/constants';
@@ -39,6 +40,7 @@ import { HoverImageTrigger } from './ImageZoomPreview';
 import { PersonaAvatar } from './PersonaAvatar';
 
 interface SeriesDetailModalProps {
+  terminalMode?: TerminalMode;
   summary: SeriesSummary;
   personas: Persona[];
   units: Unit[];
@@ -66,6 +68,7 @@ interface SeriesDetailModalProps {
 }
 
 export function SeriesDetailModal({
+  terminalMode = 'admin',
   summary,
   personas,
   units,
@@ -83,6 +86,7 @@ export function SeriesDetailModal({
   onReopen,
   onEditOrder,
 }: SeriesDetailModalProps) {
+  const isAdmin = terminalMode === 'admin';
   const persona = personas.find((p) => p.id === summary.series.personaId) ?? null;
   const unit = persona ? units.find((u) => u.id === persona.unitId) ?? null : null;
   const typeById = new Map(orderTypes.map((t) => [t.id, t]));
@@ -179,20 +183,22 @@ export function SeriesDetailModal({
             )}
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => {
-                setTitleDraft(summary.series.title);
-                setDescDraft(summary.series.description);
-                setBonusBaseDraft(String(summary.series.completionBonusBase));
-                setBonusScaledDraft(String(summary.series.completionBonusScaled));
-                setEditingMeta((prev) => !prev);
-              }}
-            >
-              <Edit2 size={13} />
-              {editingMeta ? '取消編輯' : '編輯系列設定'}
-            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => {
+                  setTitleDraft(summary.series.title);
+                  setDescDraft(summary.series.description);
+                  setBonusBaseDraft(String(summary.series.completionBonusBase));
+                  setBonusScaledDraft(String(summary.series.completionBonusScaled));
+                  setEditingMeta((prev) => !prev);
+                }}
+              >
+                <Edit2 size={13} />
+                {editingMeta ? '取消編輯' : '編輯系列設定'}
+              </button>
+            )}
             <button
               type="button"
               id="series-detail-close"
@@ -478,7 +484,7 @@ export function SeriesDetailModal({
                 )}
 
                 <div className="order-actions" style={{ marginTop: 4 }}>
-                  {order.status === 'scheduled' && (
+                  {isAdmin && order.status === 'scheduled' && (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -489,7 +495,7 @@ export function SeriesDetailModal({
                       立即釋出
                     </button>
                   )}
-                  {order.status === 'available' && (
+                  {!isAdmin && order.status === 'available' && (
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
@@ -499,7 +505,7 @@ export function SeriesDetailModal({
                       承接
                     </button>
                   )}
-                  {order.status === 'accepted' && (
+                  {!isAdmin && order.status === 'accepted' && (
                     <button
                       type="button"
                       className="btn btn-success btn-sm"
@@ -510,7 +516,7 @@ export function SeriesDetailModal({
                       交付結案
                     </button>
                   )}
-                  {order.status === 'completed' && (
+                  {!isAdmin && order.status === 'completed' && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -521,7 +527,7 @@ export function SeriesDetailModal({
                       退回已承接
                     </button>
                   )}
-                  {isEditable && (
+                  {isAdmin && isEditable && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -533,7 +539,7 @@ export function SeriesDetailModal({
                     </button>
                   )}
 
-                  {(canMoveUp || canMoveDown || canDelete) && (
+                  {isAdmin && (canMoveUp || canMoveDown || canDelete) && (
                     <div style={{ display: 'flex', gap: 4, marginLeft: 'auto' }}>
                       {canMoveUp && (
                         <button
@@ -576,7 +582,7 @@ export function SeriesDetailModal({
         <div
           style={{
             display: 'flex',
-            justifyContent: 'space-between',
+            justifyContent: isAdmin ? 'space-between' : 'flex-end',
             alignItems: 'center',
             gap: 10,
             marginTop: 16,
@@ -585,18 +591,20 @@ export function SeriesDetailModal({
             flexWrap: 'wrap',
           }}
         >
-          <button
-            type="button"
-            id="btn-append-series-step"
-            className="btn btn-primary"
-            disabled={summary.totalCount >= MAX_SERIES_STEPS}
-            onClick={() => onOpenAppendStep(summary.series)}
-          >
-            <Plus size={16} />
-            {summary.totalCount >= MAX_SERIES_STEPS
-              ? `已達系列上限 ${MAX_SERIES_STEPS} 單`
-              : `在尾端追加新步驟（目前 ${summary.totalCount} / ${MAX_SERIES_STEPS}）`}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              id="btn-append-series-step"
+              className="btn btn-primary"
+              disabled={summary.totalCount >= MAX_SERIES_STEPS}
+              onClick={() => onOpenAppendStep(summary.series)}
+            >
+              <Plus size={16} />
+              {summary.totalCount >= MAX_SERIES_STEPS
+                ? `已達系列上限 ${MAX_SERIES_STEPS} 單`
+                : `在尾端追加新步驟（目前 ${summary.totalCount} / ${MAX_SERIES_STEPS}）`}
+            </button>
+          )}
           <button type="button" className="btn btn-ghost" onClick={onClose}>
             關閉
           </button>

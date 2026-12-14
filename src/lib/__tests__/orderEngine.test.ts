@@ -15,7 +15,10 @@ import {
   evaluateBonusLikes,
   failOrderManually,
   getBaseLikesForDifficulty,
+  getSoftDeleteRemainingLabel,
   groupOrdersByUnit,
+  isOrderSoftDeleted,
+  isSoftDeleteExpired,
   markOrderAcceptedRead,
   markOrderRead,
   pauseOrder,
@@ -1313,5 +1316,78 @@ describe('Wave 3: Weighted Series Bonus, Decay-Zero, Paused/Cancelled & Unread',
       restoreFailedOrCancelledOrder(failed, new Date('2026-12-16T01:00:00+08:00')),
     ).toThrow(/截止時間/);
   });
+
+  it('tracks 7-day soft-delete retention and excludes soft-deleted orders from reconcile & persona stats', () => {
+    const deletedAt = '2026-12-10T10:00:00+08:00';
+    const base = createOrderRecord(
+      {
+        personaId: 'p1',
+        orderTypeId: 't1',
+        title: 'Trash Order',
+        description: '',
+        difficulty: 3,
+        isTimed: true,
+        autoAccept: false,
+        deadlineDate: '2026-12-11',
+        deadlineTime: '00:00',
+      },
+      99,
+      new Date('2026-12-09T10:00:00+08:00'),
+    );
+    const order = {
+      ...base,
+      id: 'trash-1',
+      deletedAt,
+    };
+
+    expect(isOrderSoftDeleted(order)).toBe(true);
+    expect(isSoftDeleteExpired(order, new Date('2026-12-16T23:59:59+08:00'))).toBe(false);
+    expect(isSoftDeleteExpired(order, new Date('2026-12-17T10:00:00+08:00'))).toBe(true);
+
+    const remaining = getSoftDeleteRemainingLabel(
+      deletedAt,
+      new Date('2026-12-12T10:00:00+08:00'),
+    );
+    expect(remaining).toContain('剩餘 5 天');
+
+    // Reconcile should not expire a soft-deleted order
+    const reconciled = reconcileOverdueOrders(
+      [order],
+      new Date('2026-12-15T12:00:00+08:00'),
+    );
+    expect(reconciled.orders[0].status).toBe('available');
+    expect(reconciled.changedIds).toHaveLength(0);
+
+    // Persona stats should exclude soft-deleted orders & their ledger entries
+    const stats = computePersonaStats(
+      [
+        {
+          id: 'p1',
+          unitId: 'u1',
+          name: 'P1',
+          title: '',
+          description: '',
+          avatarUrl: null,
+          createdAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      [order],
+      [
+        {
+          id: 'l1',
+          orderId: 'trash-1',
+          personaId: 'p1',
+          baseLikes: 100,
+          bonusLikes: 20,
+          seriesBonusLikes: 0,
+          totalLikes: 120,
+          awardedAt: '2026-12-09T00:00:00Z',
+        },
+      ],
+    );
+    expect(stats.p1.totalOrders).toBe(0);
+    expect(stats.p1.totalLikesGiven).toBe(0);
+  });
 });
+
 

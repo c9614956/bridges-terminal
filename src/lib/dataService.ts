@@ -30,6 +30,7 @@ import {
   failOrderManually,
   generateId,
   getNextOrderCodeNumber,
+  isSoftDeleteExpired,
   markOrderRead as markOrderReadRule,
   pauseOrder as pauseOrderRule,
   reconcileOverdueOrders,
@@ -118,6 +119,15 @@ export interface TerminalDataService {
   resumeOrder(orderId: string): Promise<Order>;
   cancelOrder(orderId: string): Promise<{ order: Order; unlockedOrders: Order[] }>;
   restoreOrder(orderId: string): Promise<Order>;
+  softDeleteOrder(orderId: string): Promise<{
+    order: Order;
+    updatedOrders: Order[];
+    unlockedOrders: Order[];
+  }>;
+  restoreDeletedOrder(orderId: string): Promise<{
+    order: Order;
+    updatedOrders: Order[];
+  }>;
   deleteOrder(orderId: string): Promise<{
     deletedOrderId: string;
     deletedSeriesId: string | null;
@@ -404,6 +414,7 @@ function readLocalSnapshot(): TerminalSnapshot {
             recurringOccurrenceDate: o.recurringOccurrenceDate ?? null,
             availableUnread: Boolean(o.availableUnread),
             acceptedUnread: Boolean(o.acceptedUnread),
+            deletedAt: o.deletedAt ?? null,
           })),
           attachments: Array.isArray(parsed.attachments) ? parsed.attachments : [],
           ledger: parsed.ledger.map((l) => ({
@@ -986,6 +997,58 @@ export class LocalDataService implements TerminalDataService {
     return updated;
   }
 
+  async softDeleteOrder(orderId: string): Promise<{
+    order: Order;
+    updatedOrders: Order[];
+    unlockedOrders: Order[];
+  }> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const now = new Date();
+    const softDeleted: Order = {
+      ...target,
+      deletedAt: now.toISOString(),
+      availableUnread: false,
+      acceptedUnread: false,
+    };
+    const nextOrders = snapshot.orders.map((o) => (o.id === orderId ? softDeleted : o));
+    const reconciled = reconcileOverdueOrders(nextOrders, now);
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: reconciled.orders,
+    });
+    return {
+      order: reconciled.orders.find((o) => o.id === orderId) ?? softDeleted,
+      updatedOrders: reconciled.orders,
+      unlockedOrders: reconciled.changedOrders,
+    };
+  }
+
+  async restoreDeletedOrder(orderId: string): Promise<{
+    order: Order;
+    updatedOrders: Order[];
+  }> {
+    const snapshot = readLocalSnapshot();
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) throw new Error('找不到指定訂單');
+    const now = new Date();
+    const restored: Order = {
+      ...target,
+      deletedAt: null,
+    };
+    const nextOrders = snapshot.orders.map((o) => (o.id === orderId ? restored : o));
+    const reconciled = reconcileOverdueOrders(nextOrders, now);
+    writeLocalSnapshot({
+      ...snapshot,
+      orders: reconciled.orders,
+    });
+    return {
+      order: reconciled.orders.find((o) => o.id === orderId) ?? restored,
+      updatedOrders: reconciled.orders,
+    };
+  }
+
   async deleteOrder(orderId: string): Promise<{
     deletedOrderId: string;
     deletedSeriesId: string | null;
@@ -1198,24 +1261,44 @@ export class LocalDataService implements TerminalDataService {
   }
 
   private applyLocalSync(snapshot: TerminalSnapshot, now: Date) {
+    // 1. Auto-purge soft-deleted orders older than 7 days
+    const expiredTrashIds = new Set(
+      snapshot.orders
+        .filter((o) => isSoftDeleteExpired(o, now))
+        .map((o) => o.id),
+    );
+    const activeBaseOrders =
+      expiredTrashIds.size > 0
+        ? snapshot.orders.filter((o) => !expiredTrashIds.has(o.id))
+        : snapshot.orders;
+    const activeBaseAttachments =
+      expiredTrashIds.size > 0
+        ? snapshot.attachments.filter((a) => !expiredTrashIds.has(a.orderId))
+        : snapshot.attachments;
+    const activeBaseLedger =
+      expiredTrashIds.size > 0
+        ? snapshot.ledger.filter((l) => !expiredTrashIds.has(l.orderId))
+        : snapshot.ledger;
+
     const generated = generateDueRecurringOrders(
       snapshot.recurringRules,
-      snapshot.orders,
-      getNextOrderCodeNumber(snapshot.orders),
+      activeBaseOrders,
+      getNextOrderCodeNumber(activeBaseOrders),
       now,
     );
     const updatedRuleMap = new Map(generated.updatedRules.map((r) => [r.id, r]));
     const nextRules = snapshot.recurringRules.map(
       (r) => updatedRuleMap.get(r.id) ?? r,
     );
-    const combinedOrders = [...generated.createdOrders, ...snapshot.orders];
+    const combinedOrders = [...generated.createdOrders, ...activeBaseOrders];
     const reconciled = reconcileOverdueOrders(combinedOrders, now);
     const nextAttachments =
       generated.createdAttachments.length > 0
-        ? [...snapshot.attachments, ...generated.createdAttachments]
-        : snapshot.attachments;
+        ? [...activeBaseAttachments, ...generated.createdAttachments]
+        : activeBaseAttachments;
 
     const changed =
+      expiredTrashIds.size > 0 ||
       generated.createdOrders.length > 0 ||
       generated.updatedRules.length > 0 ||
       reconciled.changedIds.length > 0;
@@ -1226,6 +1309,7 @@ export class LocalDataService implements TerminalDataService {
           recurringRules: nextRules,
           orders: reconciled.orders,
           attachments: nextAttachments,
+          ledger: activeBaseLedger,
         }
       : snapshot;
 
@@ -1233,7 +1317,10 @@ export class LocalDataService implements TerminalDataService {
       snapshot: nextSnapshot,
       createdOrders: generated.createdOrders,
       createdAttachments: generated.createdAttachments,
-      changedOrderIds: reconciled.changedIds,
+      changedOrderIds: [
+        ...reconciled.changedIds,
+        ...Array.from(expiredTrashIds),
+      ],
       changed,
     };
   }
@@ -1492,6 +1579,7 @@ interface DbOrderRow {
   current_version: number;
   available_unread?: boolean;
   accepted_unread?: boolean;
+  deleted_at?: string | null;
 }
 
 interface DbLedgerRow {
@@ -1621,6 +1709,7 @@ function mapOrder(row: DbOrderRow): Order {
     currentVersion: row.current_version,
     availableUnread: Boolean(row.available_unread),
     acceptedUnread: Boolean(row.accepted_unread),
+    deletedAt: row.deleted_at ?? null,
   };
 }
 
@@ -2634,6 +2723,54 @@ export class SupabaseDataService implements TerminalDataService {
     return mapOrder(data as DbOrderRow);
   }
 
+  async softDeleteOrder(orderId: string): Promise<{
+    order: Order;
+    updatedOrders: Order[];
+    unlockedOrders: Order[];
+  }> {
+    const client = this.getClient();
+    const now = new Date();
+    const { data, error } = await client
+      .from('orders')
+      .update({
+        deleted_at: now.toISOString(),
+        available_unread: false,
+        accepted_unread: false,
+      })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '移至已刪除清單失敗');
+    const softDeleted = mapOrder(data as DbOrderRow);
+    const reconciled = await this.reconcileAndPersistAll(now);
+    return {
+      order: reconciled.orders.find((o) => o.id === orderId) ?? softDeleted,
+      updatedOrders: reconciled.orders,
+      unlockedOrders: reconciled.changedOrders,
+    };
+  }
+
+  async restoreDeletedOrder(orderId: string): Promise<{
+    order: Order;
+    updatedOrders: Order[];
+  }> {
+    const client = this.getClient();
+    const now = new Date();
+    const { data, error } = await client
+      .from('orders')
+      .update({ deleted_at: null })
+      .eq('id', orderId)
+      .select()
+      .single();
+    if (error) throw translatePgError(error, '恢復已刪除訂單失敗');
+    const restored = mapOrder(data as DbOrderRow);
+    const reconciled = await this.reconcileAndPersistAll(now);
+    return {
+      order: reconciled.orders.find((o) => o.id === orderId) ?? restored,
+      updatedOrders: reconciled.orders,
+    };
+  }
+
   async deleteOrder(orderId: string): Promise<{
     deletedOrderId: string;
     deletedSeriesId: string | null;
@@ -2959,7 +3096,38 @@ export class SupabaseDataService implements TerminalDataService {
     }
 
     const safeRules = rules ?? [];
-    const safeOrders = orders ?? [];
+    let safeOrders = orders ?? [];
+
+    // Auto-purge soft-deleted orders older than 7 days
+    const expiredTrash = safeOrders.filter((o) => isSoftDeleteExpired(o, now));
+    if (expiredTrash.length > 0) {
+      const purgedIds = new Set<string>();
+      for (const trashOrder of expiredTrash) {
+        try {
+          const { data: attRows } = await client
+            .from('order_attachments')
+            .select('file_path')
+            .eq('order_id', trashOrder.id);
+          const attPaths = ((attRows as Array<{ file_path: string }> | null) ?? []).map(
+            (r) => r.file_path,
+          );
+          const { error: purgeErr } = await client
+            .from('orders')
+            .delete()
+            .eq('id', trashOrder.id);
+          if (!purgeErr) {
+            purgedIds.add(trashOrder.id);
+            await this.cleanupUnusedStoragePaths(attPaths);
+          }
+        } catch {
+          // Ignore individual purge failure; retry on next sync
+        }
+      }
+      if (purgedIds.size > 0) {
+        safeOrders = safeOrders.filter((o) => !purgedIds.has(o.id));
+      }
+    }
+
     const nextCode = getNextOrderCodeNumber(safeOrders);
     const generated = generateDueRecurringOrders(
       safeRules,
@@ -3324,4 +3492,14 @@ export async function signOut(): Promise<void> {
   if (!supabase) return;
   const { error } = await supabase.auth.signOut();
   if (error) throw new Error(error.message);
+}
+
+export async function updateUserProfileAvatars(patch: {
+  porter_avatar_url?: string | null;
+  admin_avatar_url?: string | null;
+}): Promise<User | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase.auth.updateUser({ data: patch });
+  if (error) throw new Error(error.message);
+  return data.user ?? null;
 }

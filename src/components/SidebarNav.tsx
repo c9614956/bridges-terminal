@@ -2,26 +2,37 @@ import { useEffect, useState } from 'react';
 import {
   Award,
   ClipboardList,
-  Layers,
-  Plus,
-  Repeat,
   Settings,
+  SlidersHorizontal,
   ThumbsUp,
   Users,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import type { AppView, DataMode } from '../types/domain';
+import type {
+  AdminSubTab,
+  AppView,
+  DataMode,
+  TerminalMode,
+} from '../types/domain';
 import { formatTaiwanClock } from '../lib/taiwanTime';
+import { TerminalProfileCard } from './TerminalProfileCard';
 
 interface SidebarNavProps {
+  terminalMode: TerminalMode;
+  onToggleTerminalMode: () => void;
   activeView: AppView;
   onSelectView: (view: AppView) => void;
-  onOpenNewOrder: () => void;
-  onOpenNewSeries: () => void;
+  adminSubTab: AdminSubTab;
+  onSelectAdminSubTab: (tab: AdminSubTab) => void;
+  porterAvatarUrl: string | null;
+  adminAvatarUrl: string | null;
+  avatarBusy?: boolean;
+  onUploadTerminalAvatar: (mode: TerminalMode, file: File) => Promise<void>;
+  onRemoveTerminalAvatar: (mode: TerminalMode) => Promise<void>;
   totalLikes: number;
   unreadBoardCount?: number;
-  pausedRecurringCount?: number;
+  pausedAdminCount?: number;
   baseLikes: number;
   bonusLikes: number;
   mode: DataMode;
@@ -31,13 +42,20 @@ interface SidebarNavProps {
 }
 
 export function SidebarNav({
+  terminalMode,
+  onToggleTerminalMode,
   activeView,
   onSelectView,
-  onOpenNewOrder,
-  onOpenNewSeries,
+  adminSubTab,
+  onSelectAdminSubTab,
+  porterAvatarUrl,
+  adminAvatarUrl,
+  avatarBusy = false,
+  onUploadTerminalAvatar,
+  onRemoveTerminalAvatar,
   totalLikes,
   unreadBoardCount = 0,
-  pausedRecurringCount = 0,
+  pausedAdminCount = 0,
   baseLikes,
   bonusLikes,
   mode,
@@ -54,51 +72,54 @@ export function SidebarNav({
     return () => window.clearInterval(timer);
   }, []);
 
-  const navItems: Array<{
+  const isAdmin = terminalMode === 'admin';
+  const currentAvatarUrl = isAdmin ? adminAvatarUrl : porterAvatarUrl;
+
+  const desktopNavItems: Array<{
     id: AppView;
     domId: string;
     label: string;
-    shortLabel: string;
     icon: typeof ClipboardList;
     badge?: number;
-  }> = [
-    {
-      id: 'board',
-      domId: 'nav-board',
-      label: '任務終端機',
-      shortLabel: '任務',
-      icon: ClipboardList,
-      badge: activeAcceptedCount,
-    },
-    {
-      id: 'recurring',
-      domId: 'nav-recurring',
-      label: '週期排程',
-      shortLabel: '週期',
-      icon: Repeat,
-    },
-    {
-      id: 'personas',
-      domId: 'nav-personas',
-      label: '分身與單位',
-      shortLabel: '分身',
-      icon: Users,
-    },
-    {
-      id: 'ledger',
-      domId: 'nav-ledger',
-      label: '讚數帳本',
-      shortLabel: '讚數',
-      icon: Award,
-    },
-    {
-      id: 'settings',
-      domId: 'nav-settings',
-      label: '系統設定',
-      shortLabel: '設定',
-      icon: Settings,
-    },
-  ];
+    unreadBadge?: number;
+  }> = isAdmin
+    ? [
+        {
+          id: 'board',
+          domId: 'nav-admin-workspace',
+          label: '訂單管理系統',
+          icon: SlidersHorizontal,
+          unreadBadge: pausedAdminCount,
+        },
+        {
+          id: 'settings',
+          domId: 'nav-settings',
+          label: '系統設定',
+          icon: Settings,
+        },
+      ]
+    : [
+        {
+          id: 'board',
+          domId: 'nav-board',
+          label: '訂單終端機',
+          icon: ClipboardList,
+          badge: activeAcceptedCount,
+          unreadBadge: unreadBoardCount,
+        },
+        {
+          id: 'ledger',
+          domId: 'nav-ledger',
+          label: '讚數帳本',
+          icon: Award,
+        },
+        {
+          id: 'settings',
+          domId: 'nav-settings',
+          label: '系統設定',
+          icon: Settings,
+        },
+      ];
 
   return (
     <>
@@ -106,9 +127,22 @@ export function SidebarNav({
       <header className="mobile-topbar">
         <div className="mobile-brand">
           <span className="brand-eyebrow">BRIDGES TERMINAL</span>
-          <span className="mobile-brand-title">配送終端機</span>
+          <span className="mobile-brand-title">
+            {isAdmin ? '訂單管理系統' : '外送員系統'}
+          </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            id="mobile-terminal-mode-toggle"
+            role="switch"
+            aria-checked={isAdmin}
+            aria-label={isAdmin ? '切換至外送員系統（藍色）' : '切換至訂單管理系統（橘色）'}
+            className={`mode-pill-switch compact ${isAdmin ? 'is-admin' : 'is-porter'}`}
+            onClick={onToggleTerminalMode}
+          >
+            <span className="mode-pill-thumb" />
+          </button>
           <button
             type="button"
             id="mobile-btn-toggle-sound"
@@ -119,18 +153,11 @@ export function SidebarNav({
           >
             {soundMuted ? <VolumeX size={16} /> : <Volume2 size={16} />}
           </button>
-          <span className="mobile-likes-pill" title="總獲得讚數">
-            👍 {totalLikes.toLocaleString()}
-          </span>
-          <button
-            type="button"
-            id="mobile-btn-new-order"
-            className="btn btn-primary btn-sm"
-            onClick={onOpenNewOrder}
-          >
-            <Plus size={15} />
-            開單
-          </button>
+          {!isAdmin && (
+            <span className="mobile-likes-pill" title="總獲得讚數">
+              👍 {totalLikes.toLocaleString()}
+            </span>
+          )}
         </div>
       </header>
 
@@ -142,40 +169,52 @@ export function SidebarNav({
           <div className="brand-clock">TPE (UTC+8) · {clock}</div>
         </div>
 
-        <div className="likes-readout">
-          <div className="likes-readout-label">總獲得讚數 / TOTAL LIKES</div>
-          <div className="likes-readout-value" id="sidebar-total-likes">
-            <ThumbsUp size={20} />
-            <span>{totalLikes.toLocaleString()}</span>
-          </div>
-          <div className="likes-readout-sub">
-            基本 {baseLikes.toLocaleString()} · 額外 {bonusLikes.toLocaleString()}
-          </div>
+        {/* Blue Porter <-> Orange Admin Mode Switch */}
+        <div className="mode-switch-card">
+          <span className={`mode-switch-label ${!isAdmin ? 'active porter' : ''}`}>
+            外送員
+          </span>
+          <button
+            type="button"
+            id="terminal-mode-toggle"
+            role="switch"
+            aria-checked={isAdmin}
+            aria-label="切換外送員系統與訂單管理系統"
+            className={`mode-pill-switch ${isAdmin ? 'is-admin' : 'is-porter'}`}
+            onClick={onToggleTerminalMode}
+          >
+            <span className="mode-pill-thumb" />
+          </button>
+          <span className={`mode-switch-label ${isAdmin ? 'active admin' : ''}`}>
+            訂單管理
+          </span>
         </div>
 
-        <button
-          type="button"
-          id="btn-new-order"
-          className="btn btn-primary btn-full"
-          onClick={onOpenNewOrder}
-        >
-          <Plus size={17} />
-          開立新訂單
-        </button>
+        {/* Death Stranding Portrait Frame */}
+        <TerminalProfileCard
+          terminalMode={terminalMode}
+          avatarUrl={currentAvatarUrl}
+          busy={avatarBusy}
+          onUploadAvatar={(file) => onUploadTerminalAvatar(terminalMode, file)}
+          onRemoveAvatar={() => onRemoveTerminalAvatar(terminalMode)}
+        />
 
-        <button
-          type="button"
-          id="sidebar-btn-new-series"
-          className="btn btn-primary btn-full"
-          style={{ marginTop: -2 }}
-          onClick={onOpenNewSeries}
-        >
-          <Layers size={16} />
-          開立系列訂單
-        </button>
+        {/* Likes Readout (Porter Mode Only) */}
+        {!isAdmin && (
+          <div className="likes-readout">
+            <div className="likes-readout-label">總獲得讚數 / TOTAL LIKES</div>
+            <div className="likes-readout-value" id="sidebar-total-likes">
+              <ThumbsUp size={20} />
+              <span>{totalLikes.toLocaleString()}</span>
+            </div>
+            <div className="likes-readout-sub">
+              基本 {baseLikes.toLocaleString()} · 額外 {bonusLikes.toLocaleString()}
+            </div>
+          </div>
+        )}
 
         <nav className="nav-list">
-          {navItems.map((item) => {
+          {desktopNavItems.map((item) => {
             const Icon = item.icon;
             return (
               <button
@@ -187,20 +226,12 @@ export function SidebarNav({
               >
                 <Icon size={18} />
                 <span style={{ flex: 1 }}>{item.label}</span>
-                {item.id === 'board' && unreadBoardCount > 0 && (
+                {item.unreadBadge !== undefined && item.unreadBadge > 0 && (
                   <span
                     className="unread-dot-badge"
-                    aria-label={`未讀新訂單 ${unreadBoardCount} 筆`}
+                    aria-label={`提醒項目 ${item.unreadBadge} 筆`}
                   >
-                    {unreadBoardCount}
-                  </span>
-                )}
-                {item.id === 'recurring' && pausedRecurringCount > 0 && (
-                  <span
-                    className="unread-dot-badge"
-                    aria-label={`已暫停週期排程 ${pausedRecurringCount} 筆`}
-                  >
-                    {pausedRecurringCount}
+                    {item.unreadBadge}
                   </span>
                 )}
                 {item.badge !== undefined && item.badge > 0 && (
@@ -234,37 +265,83 @@ export function SidebarNav({
 
       {/* Mobile Bottom Tab Bar */}
       <nav className="mobile-bottombar" aria-label="行動導覽列">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
+        {isAdmin ? (
+          <>
             <button
-              key={item.id}
               type="button"
-              className={`mobile-tab ${activeView === item.id ? 'active' : ''}`}
-              style={{ position: 'relative' }}
-              onClick={() => onSelectView(item.id)}
+              className={`mobile-tab ${
+                activeView === 'board' && adminSubTab === 'personas' ? 'active' : ''
+              }`}
+              onClick={() => {
+                onSelectAdminSubTab('personas');
+                onSelectView('board');
+              }}
             >
-              <Icon size={19} />
-              <span>{item.shortLabel}</span>
-              {item.id === 'board' && unreadBoardCount > 0 && (
-                <span
-                  className="unread-dot-badge mobile-nav-unread"
-                  aria-label={`未讀新訂單 ${unreadBoardCount} 筆`}
-                >
-                  {unreadBoardCount}
-                </span>
-              )}
-              {item.id === 'recurring' && pausedRecurringCount > 0 && (
-                <span
-                  className="unread-dot-badge mobile-nav-unread"
-                  aria-label={`已暫停週期排程 ${pausedRecurringCount} 筆`}
-                >
-                  {pausedRecurringCount}
+              <Users size={19} />
+              <span>分身單位</span>
+            </button>
+            <button
+              type="button"
+              className={`mobile-tab ${
+                activeView === 'board' && adminSubTab === 'orders' ? 'active' : ''
+              }`}
+              style={{ position: 'relative' }}
+              onClick={() => {
+                onSelectAdminSubTab('orders');
+                onSelectView('board');
+              }}
+            >
+              <SlidersHorizontal size={19} />
+              <span>訂單管理</span>
+              {pausedAdminCount > 0 && (
+                <span className="unread-dot-badge mobile-nav-unread">
+                  {pausedAdminCount}
                 </span>
               )}
             </button>
-          );
-        })}
+            <button
+              type="button"
+              className={`mobile-tab ${activeView === 'settings' ? 'active' : ''}`}
+              onClick={() => onSelectView('settings')}
+            >
+              <Settings size={19} />
+              <span>設定</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`mobile-tab ${activeView === 'board' ? 'active' : ''}`}
+              style={{ position: 'relative' }}
+              onClick={() => onSelectView('board')}
+            >
+              <ClipboardList size={19} />
+              <span>訂單</span>
+              {unreadBoardCount > 0 && (
+                <span className="unread-dot-badge mobile-nav-unread">
+                  {unreadBoardCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              className={`mobile-tab ${activeView === 'ledger' ? 'active' : ''}`}
+              onClick={() => onSelectView('ledger')}
+            >
+              <Award size={19} />
+              <span>讚數</span>
+            </button>
+            <button
+              type="button"
+              className={`mobile-tab ${activeView === 'settings' ? 'active' : ''}`}
+              onClick={() => onSelectView('settings')}
+            >
+              <Settings size={19} />
+              <span>設定</span>
+            </button>
+          </>
+        )}
       </nav>
     </>
   );

@@ -17,12 +17,52 @@ import type {
   Unit,
   UpdateOrderInput,
 } from '../types/domain';
-import { DIFFICULTY_LIKES, MAX_SERIES_STEPS } from './constants';
+import {
+  DIFFICULTY_LIKES,
+  MAX_SERIES_STEPS,
+  SOFT_DELETE_RETENTION_MS,
+} from './constants';
 import {
   buildTaiwanDeadlineIso,
   buildTaiwanStartOfDayIso,
   getTaiwanCalendarDayDiff,
 } from './taiwanTime';
+
+export function isOrderSoftDeleted(order: Pick<Order, 'deletedAt'>): boolean {
+  return Boolean(order.deletedAt);
+}
+
+export function isSoftDeleteExpired(
+  order: Pick<Order, 'deletedAt'>,
+  now: Date = new Date(),
+): boolean {
+  if (!order.deletedAt) return false;
+  const deletedMs = new Date(order.deletedAt).getTime();
+  if (Number.isNaN(deletedMs)) return false;
+  return now.getTime() - deletedMs >= SOFT_DELETE_RETENTION_MS;
+}
+
+export function getSoftDeleteRemainingLabel(
+  deletedAt: string,
+  now: Date = new Date(),
+): string {
+  const deletedMs = new Date(deletedAt).getTime();
+  if (Number.isNaN(deletedMs)) return '7 天內可恢復';
+  const remainingMs = deletedMs + SOFT_DELETE_RETENTION_MS - now.getTime();
+  if (remainingMs <= 0) {
+    return '已滿 7 天，即將自動永久清除';
+  }
+  const totalHours = Math.ceil(remainingMs / (60 * 60 * 1000));
+  const days = Math.floor(totalHours / 24);
+  const hours = totalHours % 24;
+  if (days > 0 && hours > 0) {
+    return `剩餘 ${days} 天 ${hours} 小時自動清除`;
+  }
+  if (days > 0) {
+    return `剩餘 ${days} 天自動清除`;
+  }
+  return `剩餘 ${hours} 小時自動清除`;
+}
 
 export function generateId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -714,7 +754,7 @@ export function computeSeriesSummary(
   allOrders: Order[],
 ): SeriesSummary {
   const orders = allOrders
-    .filter((o) => o.seriesId === series.id)
+    .filter((o) => o.seriesId === series.id && !o.deletedAt)
     .sort((a, b) => (a.seriesPosition ?? 9999) - (b.seriesPosition ?? 9999));
 
   const timedOrders = orders.filter((o) => o.isTimed && Boolean(o.deadlineAt));
@@ -774,7 +814,7 @@ export function reconcileOverdueOrders(
 
     const seriesMap = new Map<string, Order[]>();
     for (const order of working) {
-      if (order.seriesId) {
+      if (order.seriesId && !order.deletedAt) {
         const list = seriesMap.get(order.seriesId) ?? [];
         list.push(order);
         seriesMap.set(order.seriesId, list);
@@ -785,6 +825,7 @@ export function reconcileOverdueOrders(
     }
 
     working = working.map((order) => {
+      if (order.deletedAt) return order;
       let nextOrder = order;
 
       // Step 1: Release scheduled orders when eligible
@@ -1298,7 +1339,12 @@ export function computePersonaStats(
     };
   }
 
+  const deletedOrderIds = new Set<string>();
   for (const order of orders) {
+    if (order.deletedAt) {
+      deletedOrderIds.add(order.id);
+      continue;
+    }
     const stat = statsMap[order.personaId];
     if (!stat) {
       continue;
@@ -1308,6 +1354,9 @@ export function computePersonaStats(
   }
 
   for (const entry of ledger) {
+    if (deletedOrderIds.has(entry.orderId)) {
+      continue;
+    }
     const stat = statsMap[entry.personaId];
     if (!stat) {
       continue;

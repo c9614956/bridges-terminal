@@ -151,16 +151,16 @@ def build_order_accept() -> None:
 
 
 def build_order_complete() -> None:
-    # 3K Heavenly swell (4.6s) balanced slightly softer so applause/chatter celebration sits clearly above
+    # 3K Heavenly swell (4.6s) as the clear star of mission-clear fanfare
     run_ffmpeg(
         [
             "-i", src("3K_2674.mp3"),
             "-i", src("1B_890.mp3"),
             "-filter_complex",
             (
-                "[0:a]atrim=0:4.60,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=3.20:d=1.40,volume=0.74[a0];"
-                "[1:a]atrim=0:1.60,asetpts=PTS-STARTPTS,highpass=f=450,lowpass=f=4200,volume=0.11,afade=t=out:st=1.00:d=0.60[a1];"
-                "[a0][a1]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.90[out]"
+                "[0:a]atrim=0:4.60,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=3.20:d=1.40,volume=1.02[a0];"
+                "[1:a]atrim=0:1.60,asetpts=PTS-STARTPTS,highpass=f=450,lowpass=f=4200,volume=0.14,afade=t=out:st=1.00:d=0.60[a1];"
+                "[a0][a1]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.94[out]"
             ),
             "-map", "[out]",
             "-codec:a", "libmp3lame", "-b:a", "128k",
@@ -171,13 +171,13 @@ def build_order_complete() -> None:
 
 
 def build_cheers() -> None:
-    # Boost applause & warm chatter relative to completion music, with smooth loop-friendly fades
+    # Balanced background celebration layers (music stays primary, SFX are subtle accompaniment)
     # LV.3: sparse 4A (One man clapping)
     run_ffmpeg(
         [
             "-i", src("4A_482.mp3"),
             "-filter_complex",
-            "[0:a]atrim=0:2.30,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=2.05:d=0.25,volume=0.82,alimiter=limit=0.94[out]",
+            "[0:a]atrim=0:2.30,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=2.05:d=0.25,volume=0.72,alimiter=limit=0.92[out]",
             "-map", "[out]",
             "-codec:a", "libmp3lame", "-b:a", "128k",
             out("cheer_lv03.mp3"),
@@ -190,7 +190,7 @@ def build_cheers() -> None:
         [
             "-i", src("4C_517.mp3"),
             "-filter_complex",
-            "[0:a]atrim=0:3.00,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.10,afade=t=out:st=2.70:d=0.30,volume=0.92,alimiter=limit=0.94[out]",
+            "[0:a]atrim=0:3.00,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.10,afade=t=out:st=2.70:d=0.30,volume=0.78,alimiter=limit=0.92[out]",
             "-map", "[out]",
             "-codec:a", "libmp3lame", "-b:a", "128k",
             out("cheer_lv04.mp3"),
@@ -203,7 +203,7 @@ def build_cheers() -> None:
         [
             "-i", src("4D_505.mp3"),
             "-filter_complex",
-            "[0:a]atrim=0:3.40,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.10,afade=t=out:st=3.05:d=0.35,volume=1.08,alimiter=limit=0.95[out]",
+            "[0:a]atrim=0:3.40,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.10,afade=t=out:st=3.05:d=0.35,volume=0.86,alimiter=limit=0.92[out]",
             "-map", "[out]",
             "-codec:a", "libmp3lame", "-b:a", "128k",
             out("cheer_lv05.mp3"),
@@ -213,9 +213,9 @@ def build_cheers() -> None:
 
     # LV.6 - LV.8: fuller applause + original procedural bubble pops
     bubble_configs = [
-        (6, "4D_505.mp3", 3.6, 1.05, 6, 0.58),
-        (7, "4F_485.mp3", 4.0, 1.12, 12, 0.66),
-        (8, "4F_485.mp3", 4.4, 1.24, 19, 0.74),
+        (6, "4D_505.mp3", 3.6, 0.84, 6, 0.50),
+        (7, "4F_485.mp3", 4.0, 0.90, 12, 0.56),
+        (8, "4F_485.mp3", 4.4, 0.96, 19, 0.62),
     ]
     for lv, applause_file, dur, app_vol, pops, pop_gain in bubble_configs:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
@@ -231,8 +231,8 @@ def build_cheers() -> None:
                     (
                         f"[0:a]atrim=0:{dur},asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.12,"
                         f"afade=t=out:st={fade_st}:d=0.35,volume={app_vol}[app];"
-                        f"[1:a]volume=0.92[bub];"
-                        "[app][bub]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[out]"
+                        f"[1:a]volume=0.82[bub];"
+                        "[app][bub]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.92[out]"
                     ),
                     "-map", "[out]",
                     "-codec:a", "libmp3lame", "-b:a", "128k",
@@ -244,12 +244,12 @@ def build_cheers() -> None:
             if os.path.exists(bwav):
                 os.remove(bwav)
 
-    # LV.9: stronger 4H applause + 20 bubbles + 5E/5G cheers (kept balanced) + clearer warm-EQ 6E chatter
+    # LV.9: balanced 4H applause + 20 bubbles + tucked 5E/5G cheers + warm-EQ 6E chatter
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf9:
         bwav9 = tf9.name
     try:
         dur9 = 5.0
-        render_bubbles_wav(bwav9, dur9, 20, seed=6909, pop_gain=0.68)
+        render_bubbles_wav(bwav9, dur9, 20, seed=6909, pop_gain=0.58)
         run_ffmpeg(
             [
                 "-i", src("4H_502.mp3"),
@@ -259,12 +259,12 @@ def build_cheers() -> None:
                 "-i", src("6E_455.mp3"),
                 "-filter_complex",
                 (
-                    "[0:a]atrim=0:5.00,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.14,afade=t=out:st=4.60:d=0.40,volume=1.10[app];"
-                    "[1:a]volume=0.82[bub];"
-                    "[2:a]atrim=2.25:4.15,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.10,afade=t=out:st=1.45:d=0.45,adelay=320|320,volume=0.52[ooh];"
-                    "[3:a]atrim=0.52:3.30,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.12,afade=t=out:st=2.10:d=0.68,adelay=820|820,volume=0.36[chr];"
-                    "[4:a]atrim=2.00:6.70,asetpts=PTS-STARTPTS,highpass=f=340,lowpass=f=3400,afade=t=in:st=0:d=0.30,afade=t=out:st=4.20:d=0.50,adelay=250|250,volume=0.56[cht];"
-                    "[app][bub][ooh][chr][cht]amix=inputs=5:duration=first:normalize=0,alimiter=limit=0.95[out]"
+                    "[0:a]atrim=0:5.00,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.14,afade=t=out:st=4.60:d=0.40,volume=0.88[app];"
+                    "[1:a]volume=0.72[bub];"
+                    "[2:a]atrim=2.25:4.15,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.10,afade=t=out:st=1.45:d=0.45,adelay=320|320,volume=0.34[ooh];"
+                    "[3:a]atrim=0.52:3.30,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.12,afade=t=out:st=2.10:d=0.68,adelay=820|820,volume=0.24[chr];"
+                    "[4:a]atrim=2.00:6.70,asetpts=PTS-STARTPTS,highpass=f=340,lowpass=f=3400,afade=t=in:st=0:d=0.30,afade=t=out:st=4.20:d=0.50,adelay=250|250,volume=0.44[cht];"
+                    "[app][bub][ooh][chr][cht]amix=inputs=5:duration=first:normalize=0,alimiter=limit=0.92[out]"
                 ),
                 "-map", "[out]",
                 "-codec:a", "libmp3lame", "-b:a", "128k",
@@ -276,12 +276,12 @@ def build_cheers() -> None:
         if os.path.exists(bwav9):
             os.remove(bwav9)
 
-    # LV.10: grand 4H applause + 28 bubbles + 5E/5G/5H cheers + clearer warm-EQ 6E/6F stereo chatter
+    # LV.10: balanced 4H applause + 28 bubbles + tucked 5E/5G/5H cheers + warm-EQ 6E/6F stereo chatter
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf10:
         bwav10 = tf10.name
     try:
         dur10 = 5.6
-        render_bubbles_wav(bwav10, dur10, 28, seed=7010, pop_gain=0.76)
+        render_bubbles_wav(bwav10, dur10, 28, seed=7010, pop_gain=0.64)
         run_ffmpeg(
             [
                 "-i", src("4H_502.mp3"),
@@ -293,16 +293,16 @@ def build_cheers() -> None:
                 "-i", src("6F_456.mp3"),
                 "-filter_complex",
                 (
-                    "[0:a]atrim=0:5.60,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.14,afade=t=out:st=5.15:d=0.45,volume=1.28[app];"
-                    "[1:a]volume=0.90[bub];"
+                    "[0:a]atrim=0:5.60,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.14,afade=t=out:st=5.15:d=0.45,volume=0.96[app];"
+                    "[1:a]volume=0.76[bub];"
                     "[2:a]asplit=2[ooh1_in][ooh2_in];"
-                    "[ooh1_in]atrim=2.25:4.15,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=1.45:d=0.45,adelay=240|240,volume=0.56[ooh1];"
-                    "[ooh2_in]atrim=6.05:7.58,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=1.15:d=0.38,adelay=2100|2100,volume=0.52[ooh2];"
-                    "[3:a]atrim=0.52:4.30,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.12,afade=t=out:st=3.00:d=0.78,adelay=560|560,volume=0.44[chr];"
-                    "[4:a]atrim=0:1.05,asetpts=PTS-STARTPTS,afade=t=out:st=0.85:d=0.20,adelay=1180|1180,volume=0.44[yes];"
-                    "[5:a]atrim=2.00:7.30,asetpts=PTS-STARTPTS,highpass=f=340,lowpass=f=3400,afade=t=in:st=0:d=0.30,afade=t=out:st=4.75:d=0.55,adelay=220|220,volume=0.58[cht1];"
-                    "[6:a]atrim=3.00:8.30,asetpts=PTS-STARTPTS,highpass=f=360,lowpass=f=3400,afade=t=in:st=0:d=0.35,afade=t=out:st=4.75:d=0.55,adelay=380|380,volume=0.48[cht2];"
-                    "[app][bub][ooh1][ooh2][chr][yes][cht1][cht2]amix=inputs=8:duration=first:normalize=0,alimiter=limit=0.96[out]"
+                    "[ooh1_in]atrim=2.25:4.15,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=1.45:d=0.45,adelay=240|240,volume=0.36[ooh1];"
+                    "[ooh2_in]atrim=6.05:7.58,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.08,afade=t=out:st=1.15:d=0.38,adelay=2100|2100,volume=0.32[ooh2];"
+                    "[3:a]atrim=0.52:4.30,asetpts=PTS-STARTPTS,afade=t=in:st=0:d=0.12,afade=t=out:st=3.00:d=0.78,adelay=560|560,volume=0.26[chr];"
+                    "[4:a]atrim=0:1.05,asetpts=PTS-STARTPTS,afade=t=out:st=0.85:d=0.20,adelay=1180|1180,volume=0.26[yes];"
+                    "[5:a]atrim=2.00:7.30,asetpts=PTS-STARTPTS,highpass=f=340,lowpass=f=3400,afade=t=in:st=0:d=0.30,afade=t=out:st=4.75:d=0.55,adelay=220|220,volume=0.46[cht1];"
+                    "[6:a]atrim=3.00:8.30,asetpts=PTS-STARTPTS,highpass=f=360,lowpass=f=3400,afade=t=in:st=0:d=0.35,afade=t=out:st=4.75:d=0.55,adelay=380|380,volume=0.38[cht2];"
+                    "[app][bub][ooh1][ooh2][chr][yes][cht1][cht2]amix=inputs=8:duration=first:normalize=0,alimiter=limit=0.92[out]"
                 ),
                 "-map", "[out]",
                 "-codec:a", "libmp3lame", "-b:a", "128k",

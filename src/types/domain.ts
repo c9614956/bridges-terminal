@@ -23,7 +23,8 @@ export type BoardTabStatus =
   | 'completed'
   | 'closed'
   | 'paused'
-  | 'scheduled';
+  | 'scheduled'
+  | 'deleted';
 
 export type BonusMode = 'none' | 'early_per_day' | 'decay_from_release';
 
@@ -32,6 +33,10 @@ export type SortField = 'createdAt' | 'endTime' | 'difficulty' | 'unit';
 export type SortDirection = 'asc' | 'desc';
 
 export type DataMode = 'supabase' | 'local';
+
+export type TerminalMode = 'porter' | 'admin';
+
+export type AdminSubTab = 'personas' | 'orders';
 
 export type AppView = 'board' | 'recurring' | 'personas' | 'ledger' | 'settings';
 
@@ -181,6 +186,7 @@ export interface Order {
   currentVersion: number;
   availableUnread: boolean;
   acceptedUnread: boolean;
+  deletedAt?: string | null;
 }
 
 export interface LikesLedgerEntry {

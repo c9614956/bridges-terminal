@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
-import { ThumbsUp } from 'lucide-react';
+import { SlidersHorizontal, ThumbsUp, Users, X } from 'lucide-react';
 import { AuthScreen } from './components/AuthScreen';
 import { ConfirmDialogModal } from './components/ConfirmDialogModal';
 import { CreateOrderModal } from './components/CreateOrderModal';
@@ -21,6 +21,7 @@ import {
   signOut,
   SupabaseDataService,
   type TerminalDataService,
+  updateUserProfileAvatars,
 } from './lib/dataService';
 import { buildCloneDraft, computeSeriesSummary } from './lib/orderEngine';
 import {
@@ -30,6 +31,7 @@ import {
 } from './lib/soundEffects';
 import { isSupabaseConfigured } from './lib/supabaseClient';
 import type {
+  AdminSubTab,
   AppView,
   AttachmentInput,
   CreateOrderInput,
@@ -41,10 +43,60 @@ import type {
   OrderSeries,
   RecurringRule,
   SettlementPayload,
+  TerminalMode,
   TerminalSnapshot,
   UpdateOrderInput,
   UpdateRecurringRuleInput,
 } from './types/domain';
+
+const TERMINAL_MODE_STORAGE_KEY = 'bridges_terminal_mode_v1';
+const PROFILE_AVATARS_STORAGE_KEY = 'bridges_terminal_profile_avatars_v1';
+
+function loadSavedTerminalMode(): TerminalMode {
+  try {
+    const raw = window.localStorage.getItem(TERMINAL_MODE_STORAGE_KEY);
+    if (raw === 'admin' || raw === 'porter') return raw;
+  } catch {
+    // Ignore
+  }
+  return 'porter';
+}
+
+function loadSavedLocalProfileAvatars(): {
+  porter: string | null;
+  admin: string | null;
+} {
+  try {
+    const raw = window.localStorage.getItem(PROFILE_AVATARS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<{
+        porter: string | null;
+        admin: string | null;
+      }>;
+      return {
+        porter: typeof parsed.porter === 'string' ? parsed.porter : null,
+        admin: typeof parsed.admin === 'string' ? parsed.admin : null,
+      };
+    }
+  } catch {
+    // Ignore
+  }
+  return { porter: null, admin: null };
+}
+
+function saveLocalProfileAvatars(avatars: {
+  porter: string | null;
+  admin: string | null;
+}): void {
+  try {
+    window.localStorage.setItem(
+      PROFILE_AVATARS_STORAGE_KEY,
+      JSON.stringify(avatars),
+    );
+  } catch {
+    // Ignore
+  }
+}
 
 interface ToastState {
   message: string;
@@ -76,7 +128,11 @@ export function App() {
   const [snapshot, setSnapshot] = useState<TerminalSnapshot>(EMPTY_SNAPSHOT);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [terminalMode, setTerminalMode] = useState<TerminalMode>(loadSavedTerminalMode);
+  const [adminSubTab, setAdminSubTab] = useState<AdminSubTab>('orders');
   const [activeView, setActiveView] = useState<AppView>('board');
+  const [profileAvatars, setProfileAvatars] = useState(loadSavedLocalProfileAvatars);
+  const [avatarBusy, setAvatarBusy] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [modalDraft, setModalDraft] = useState<CreateOrderInput | null>(null);
@@ -85,6 +141,7 @@ export function App() {
   const [clonedSourceCode, setClonedSourceCode] = useState<string | null>(null);
   const [createSeriesModalOpen, setCreateSeriesModalOpen] = useState(false);
   const [activeSeriesId, setActiveSeriesId] = useState<string | null>(null);
+  const [recurringDirectoryOpen, setRecurringDirectoryOpen] = useState(false);
   const [recurringModalOpen, setRecurringModalOpen] = useState(false);
   const [editingRecurringRule, setEditingRecurringRule] =
     useState<RecurringRule | null>(null);
@@ -99,6 +156,35 @@ export function App() {
   const [busyRuleId, setBusyRuleId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
 
+  // Sync terminalMode theme attribute & localStorage
+  useEffect(() => {
+    document.documentElement.dataset.terminalMode = terminalMode;
+    try {
+      window.localStorage.setItem(TERMINAL_MODE_STORAGE_KEY, terminalMode);
+    } catch {
+      // Ignore
+    }
+  }, [terminalMode]);
+
+  const syncAvatarsFromUser = useCallback((nextUser: User | null) => {
+    if (!nextUser?.user_metadata) return;
+    const meta = nextUser.user_metadata as Record<string, unknown>;
+    const porterUrl =
+      typeof meta.porter_avatar_url === 'string' ? meta.porter_avatar_url : null;
+    const adminUrl =
+      typeof meta.admin_avatar_url === 'string' ? meta.admin_avatar_url : null;
+    if (porterUrl !== null || adminUrl !== null) {
+      setProfileAvatars((prev) => {
+        const next = {
+          porter: porterUrl ?? prev.porter,
+          admin: adminUrl ?? prev.admin,
+        };
+        saveLocalProfileAvatars(next);
+        return next;
+      });
+    }
+  }, []);
+
   useEffect(() => {
     if (!isSupabaseConfigured) {
       return;
@@ -106,19 +192,22 @@ export function App() {
     let mounted = true;
     getSession().then((session) => {
       if (mounted) {
-        setUser(session?.user ?? null);
+        const nextUser = session?.user ?? null;
+        setUser(nextUser);
+        syncAvatarsFromUser(nextUser);
         setAuthReady(true);
       }
     });
     const unsubscribe = onAuthStateChange((nextUser) => {
       setUser(nextUser);
+      syncAvatarsFromUser(nextUser);
       setAuthReady(true);
     });
     return () => {
       mounted = false;
       unsubscribe();
     };
-  }, []);
+  }, [syncAvatarsFromUser]);
 
   const service: TerminalDataService | null = useMemo(() => {
     if (isSupabaseConfigured) {
@@ -191,36 +280,58 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [service]);
 
+  const deletedOrderIds = useMemo(
+    () => new Set(snapshot.orders.filter((o) => Boolean(o.deletedAt)).map((o) => o.id)),
+    [snapshot.orders],
+  );
+
+  const activeOrders = useMemo(
+    () => snapshot.orders.filter((o) => !o.deletedAt),
+    [snapshot.orders],
+  );
+
+  const activeLedger = useMemo(
+    () => snapshot.ledger.filter((entry) => !deletedOrderIds.has(entry.orderId)),
+    [snapshot.ledger, deletedOrderIds],
+  );
+
   const totals = useMemo(() => {
     let base = 0;
     let bonus = 0;
     let total = 0;
-    for (const entry of snapshot.ledger) {
+    for (const entry of activeLedger) {
       base += entry.baseLikes;
       bonus += entry.bonusLikes;
       total += entry.totalLikes;
     }
     return { base, bonus, total };
-  }, [snapshot.ledger]);
+  }, [activeLedger]);
 
   const activeAcceptedCount = useMemo(
-    () => snapshot.orders.filter((o) => o.status === 'accepted').length,
-    [snapshot.orders],
+    () => activeOrders.filter((o) => o.status === 'accepted').length,
+    [activeOrders],
   );
 
   const unreadBoardCount = useMemo(
     () =>
-      snapshot.orders.filter(
+      activeOrders.filter(
         (o) =>
           (o.status === 'available' && o.availableUnread) ||
           (o.status === 'accepted' && o.acceptedUnread),
       ).length,
-    [snapshot.orders],
+    [activeOrders],
   );
 
   const pausedRecurringCount = useMemo(
     () => snapshot.recurringRules.filter((r) => !r.isActive).length,
     [snapshot.recurringRules],
+  );
+
+  const pausedAdminCount = useMemo(
+    () =>
+      activeOrders.filter((o) => o.status === 'paused').length +
+      pausedRecurringCount,
+    [activeOrders, pausedRecurringCount],
   );
 
   const attachmentsByOrderId = useMemo(() => {
@@ -631,6 +742,131 @@ export function App() {
     }
   }
 
+  function handleToggleTerminalMode() {
+    setTerminalMode((prev) => {
+      const next: TerminalMode = prev === 'porter' ? 'admin' : 'porter';
+      if (next === 'admin') {
+        if (activeView === 'ledger') {
+          setActiveView('board');
+        }
+      } else {
+        setRecurringDirectoryOpen(false);
+        if (activeView === 'personas' || activeView === 'recurring') {
+          setActiveView('board');
+        }
+      }
+      return next;
+    });
+  }
+
+  async function handleUploadTerminalAvatar(targetMode: TerminalMode, file: File) {
+    if (!service) throw new Error('資料服務尚未初始化');
+    setAvatarBusy(true);
+    try {
+      const prevUrl = profileAvatars[targetMode];
+      const nextUrl = await service.uploadPersonaAvatar(file);
+      const nextAvatars = { ...profileAvatars, [targetMode]: nextUrl };
+      setProfileAvatars(nextAvatars);
+      saveLocalProfileAvatars(nextAvatars);
+      if (service.mode === 'supabase') {
+        await updateUserProfileAvatars(
+          targetMode === 'porter'
+            ? { porter_avatar_url: nextUrl }
+            : { admin_avatar_url: nextUrl },
+        );
+        if (prevUrl && prevUrl !== nextUrl) {
+          await service.deletePersonaAvatar(prevUrl);
+        }
+      }
+      showToast(
+        targetMode === 'porter'
+          ? '已更新外送員檔案照片'
+          : '已更新管理員檔案照片',
+      );
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function handleRemoveTerminalAvatar(targetMode: TerminalMode) {
+    if (!service) return;
+    setAvatarBusy(true);
+    try {
+      const prevUrl = profileAvatars[targetMode];
+      const nextAvatars = { ...profileAvatars, [targetMode]: null };
+      setProfileAvatars(nextAvatars);
+      saveLocalProfileAvatars(nextAvatars);
+      if (service.mode === 'supabase') {
+        await updateUserProfileAvatars(
+          targetMode === 'porter'
+            ? { porter_avatar_url: null }
+            : { admin_avatar_url: null },
+        );
+        if (prevUrl) {
+          await service.deletePersonaAvatar(prevUrl);
+        }
+      }
+      showToast(
+        targetMode === 'porter'
+          ? '已移除外送員檔案照片'
+          : '已移除管理員檔案照片',
+      );
+    } finally {
+      setAvatarBusy(false);
+    }
+  }
+
+  async function executeSoftDeleteOrder(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const { order: softDeleted, updatedOrders, unlockedOrders } =
+        await service.softDeleteOrder(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: updatedOrders,
+      }));
+      if (unlockedOrders.some((u) => u.status === 'accepted')) {
+        playAcceptSound();
+      }
+      showToast(`${softDeleted.orderCode} 已移至「已刪除」（7 天內可恢復）`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '刪除訂單失敗');
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
+  function requestSoftDeleteOrder(orderId: string) {
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) return;
+    setConfirmDialog({
+      title: '確認刪除訂單',
+      description: `確定要刪除 ${target.orderCode}「${target.title}」嗎？\n訂單會移至「已刪除」分頁保留 7 天，期間內可隨時恢復，超過 7 天才會永久清除。`,
+      confirmLabel: '移至已刪除',
+      tone: 'danger',
+      action: () => executeSoftDeleteOrder(orderId),
+    });
+  }
+
+  async function handleRestoreDeletedOrder(orderId: string) {
+    if (!service) return;
+    setBusyOrderId(orderId);
+    try {
+      const { order: restored, updatedOrders } =
+        await service.restoreDeletedOrder(orderId);
+      setSnapshot((prev) => ({
+        ...prev,
+        orders: updatedOrders,
+      }));
+      showToast(`${restored.orderCode} 已從已刪除清單恢復`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '恢復已刪除訂單失敗');
+    } finally {
+      setBusyOrderId(null);
+    }
+  }
+
   async function handleDeleteOrder(orderId: string) {
     if (!service) return;
     const { deletedOrderId, deletedSeriesId, updatedOrders } =
@@ -648,6 +884,18 @@ export function App() {
       setActiveSeriesId(null);
     }
     showToast('已永久刪除訂單');
+  }
+
+  function requestPermanentDeleteOrder(orderId: string) {
+    const target = snapshot.orders.find((o) => o.id === orderId);
+    if (!target) return;
+    setConfirmDialog({
+      title: '確認立即永久刪除',
+      description: `確定要立即永久刪除 ${target.orderCode}「${target.title}」嗎？\n此動作無法復原，附件與相關紀錄也會一併移除。`,
+      confirmLabel: '永久刪除',
+      tone: 'danger',
+      action: () => handleDeleteOrder(orderId),
+    });
   }
 
   async function handleReopenOrder(orderId: string) {
@@ -1096,15 +1344,22 @@ export function App() {
     snapshot.orderTypes.length === 0;
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-terminal-mode={terminalMode}>
       <SidebarNav
+        terminalMode={terminalMode}
+        onToggleTerminalMode={handleToggleTerminalMode}
         activeView={activeView}
         onSelectView={setActiveView}
-        onOpenNewOrder={() => openFreshOrderModal()}
-        onOpenNewSeries={() => setCreateSeriesModalOpen(true)}
+        adminSubTab={adminSubTab}
+        onSelectAdminSubTab={setAdminSubTab}
+        porterAvatarUrl={profileAvatars.porter}
+        adminAvatarUrl={profileAvatars.admin}
+        avatarBusy={avatarBusy}
+        onUploadTerminalAvatar={handleUploadTerminalAvatar}
+        onRemoveTerminalAvatar={handleRemoveTerminalAvatar}
         totalLikes={totals.total}
         unreadBoardCount={unreadBoardCount}
-        pausedRecurringCount={pausedRecurringCount}
+        pausedAdminCount={pausedAdminCount}
         baseLikes={totals.base}
         bonusLikes={totals.bonus}
         mode={service?.mode ?? 'local'}
@@ -1122,10 +1377,77 @@ export function App() {
 
         {loading ? (
           <div className="panel">正在同步配送任務資料...</div>
-        ) : (
+        ) : activeView === 'settings' ? (
+          <SettingsView
+            mode={service?.mode ?? 'local'}
+            userEmail={user?.email ?? null}
+            orderTypes={snapshot.orderTypes}
+            onCreateOrderType={handleCreateOrderType}
+            onUpdateOrderType={handleUpdateOrderType}
+            onDeleteOrderType={handleDeleteOrderType}
+            onSignOut={signOut}
+            onResetDemoData={
+              service?.resetDemoData ? handleResetDemo : undefined
+            }
+          />
+        ) : terminalMode === 'admin' ? (
           <>
-            {activeView === 'board' && (
+            {/* Orange Admin Mode: Top 2-Page Switcher */}
+            <div
+              className="admin-top-tabs"
+              role="tablist"
+              aria-label="訂單管理系統頁面切換"
+            >
+              <button
+                type="button"
+                id="admin-tab-personas"
+                role="tab"
+                aria-selected={adminSubTab === 'personas'}
+                className={`admin-top-tab ${adminSubTab === 'personas' ? 'active' : ''}`}
+                onClick={() => setAdminSubTab('personas')}
+              >
+                <Users size={18} />
+                <span>分身單位管理</span>
+              </button>
+              <button
+                type="button"
+                id="admin-tab-orders"
+                role="tab"
+                aria-selected={adminSubTab === 'orders'}
+                className={`admin-top-tab ${adminSubTab === 'orders' ? 'active' : ''}`}
+                onClick={() => setAdminSubTab('orders')}
+              >
+                <SlidersHorizontal size={18} />
+                <span>訂單管理</span>
+                {pausedAdminCount > 0 && (
+                  <span className="unread-dot-badge">{pausedAdminCount}</span>
+                )}
+              </button>
+            </div>
+
+            {adminSubTab === 'personas' ? (
+              <PersonasView
+                units={snapshot.units}
+                personas={snapshot.personas}
+                orders={activeOrders}
+                orderTypes={snapshot.orderTypes}
+                series={snapshot.series}
+                ledger={activeLedger}
+                onCreateUnit={handleCreateUnit}
+                onRenameUnit={handleRenameUnit}
+                onDeleteUnit={handleDeleteUnit}
+                onCreatePersona={handleCreatePersona}
+                onUpdatePersona={handleUpdatePersona}
+                onDeletePersona={handleDeletePersona}
+                onUploadAvatar={handleUploadPersonaAvatar}
+                onQuickUpdateAvatar={handleQuickUpdatePersonaAvatar}
+                onOpenOrderForPersona={(pid) => openFreshOrderModal(pid)}
+                onOpenSeriesDetail={(sid) => setActiveSeriesId(sid)}
+              />
+            ) : (
               <OrderBoardView
+                key="admin"
+                terminalMode="admin"
                 orders={snapshot.orders}
                 personas={snapshot.personas}
                 units={snapshot.units}
@@ -1136,7 +1458,7 @@ export function App() {
                 busyOrderId={busyOrderId}
                 isEmptyWorkspace={isEmptyWorkspace}
                 onBootstrapStarter={() => handleBootstrapStarterSetup(true)}
-                onNavigateToPersonas={() => setActiveView('personas')}
+                onNavigateToPersonas={() => setAdminSubTab('personas')}
                 onCreateOrderType={handleCreateOrderType}
                 onUpdateOrderType={handleUpdateOrderType}
                 onDeleteOrderType={handleDeleteOrderType}
@@ -1149,6 +1471,9 @@ export function App() {
                 onResume={handleResumeOrder}
                 onCancel={requestCancelOrder}
                 onRestore={handleRestoreOrder}
+                onSoftDeleteOrder={requestSoftDeleteOrder}
+                onRestoreDeletedOrder={handleRestoreDeletedOrder}
+                onPermanentDeleteOrder={requestPermanentDeleteOrder}
                 onToggleRecurringRuleActive={handleToggleRecurringRuleActive}
                 onMarkOrderRead={handleMarkOrderRead}
                 onReleaseNow={handleReleaseOrderNow}
@@ -1156,82 +1481,120 @@ export function App() {
                 onCloneOrder={openCloneOrderModal}
                 onOpenNewOrder={() => openFreshOrderModal()}
                 onOpenNewSeries={() => setCreateSeriesModalOpen(true)}
+                onOpenRecurringModal={() => setRecurringDirectoryOpen(true)}
                 onOpenSeriesDetail={(sid) => setActiveSeriesId(sid)}
               />
             )}
-
-            {activeView === 'recurring' && (
-              <RecurringRulesView
-                rules={snapshot.recurringRules}
-                personas={snapshot.personas}
-                units={snapshot.units}
-                orderTypes={snapshot.orderTypes}
-                orders={snapshot.orders}
-                busyRuleId={busyRuleId}
-                onCreateRule={() => {
-                  setEditingRecurringRule(null);
-                  setRecurringModalOpen(true);
-                }}
-                onEditRule={(rule) => {
-                  setEditingRecurringRule(rule);
-                  setRecurringModalOpen(true);
-                }}
-                onToggleActive={handleToggleRecurringRuleActive}
-                onTriggerNow={handleTriggerRecurringRuleNow}
-                onRequestDeleteRule={requestDeleteRecurringRule}
-              />
-            )}
-
-            {activeView === 'personas' && (
-              <PersonasView
-                units={snapshot.units}
-                personas={snapshot.personas}
-                orders={snapshot.orders}
-                orderTypes={snapshot.orderTypes}
-                series={snapshot.series}
-                ledger={snapshot.ledger}
-                onCreateUnit={handleCreateUnit}
-                onRenameUnit={handleRenameUnit}
-                onDeleteUnit={handleDeleteUnit}
-                onCreatePersona={handleCreatePersona}
-                onUpdatePersona={handleUpdatePersona}
-                onDeletePersona={handleDeletePersona}
-                onUploadAvatar={handleUploadPersonaAvatar}
-                onQuickUpdateAvatar={handleQuickUpdatePersonaAvatar}
-                onOpenOrderForPersona={(pid) => openFreshOrderModal(pid)}
-                onOpenSeriesDetail={(sid) => setActiveSeriesId(sid)}
-              />
-            )}
-
-            {activeView === 'ledger' && (
+          </>
+        ) : (
+          <>
+            {/* Blue Porter Mode: Pure Task Execution + Likes Ledger */}
+            {activeView === 'ledger' ? (
               <LikesLedgerView
                 personas={snapshot.personas}
                 units={snapshot.units}
-                orders={snapshot.orders}
-                ledger={snapshot.ledger}
+                orders={activeOrders}
+                ledger={activeLedger}
               />
-            )}
-
-            {activeView === 'settings' && (
-              <SettingsView
-                mode={service?.mode ?? 'local'}
-                userEmail={user?.email ?? null}
+            ) : (
+              <OrderBoardView
+                key="porter"
+                terminalMode="porter"
+                orders={snapshot.orders}
+                personas={snapshot.personas}
+                units={snapshot.units}
                 orderTypes={snapshot.orderTypes}
+                series={snapshot.series}
+                recurringRules={snapshot.recurringRules}
+                attachments={snapshot.attachments}
+                busyOrderId={busyOrderId}
+                isEmptyWorkspace={isEmptyWorkspace}
+                onBootstrapStarter={() => handleBootstrapStarterSetup(false)}
+                onNavigateToPersonas={() => {
+                  setTerminalMode('admin');
+                  setAdminSubTab('personas');
+                }}
                 onCreateOrderType={handleCreateOrderType}
                 onUpdateOrderType={handleUpdateOrderType}
                 onDeleteOrderType={handleDeleteOrderType}
-                onSignOut={signOut}
-                onResetDemoData={
-                  service?.resetDemoData ? handleResetDemo : undefined
-                }
+                onAccept={handleAcceptOrder}
+                onReturn={handleReturnOrder}
+                onFail={requestFailOrder}
+                onComplete={requestCompleteOrder}
+                onReopen={handleReopenOrder}
+                onPause={handlePauseOrder}
+                onResume={handleResumeOrder}
+                onCancel={requestCancelOrder}
+                onRestore={handleRestoreOrder}
+                onSoftDeleteOrder={requestSoftDeleteOrder}
+                onRestoreDeletedOrder={handleRestoreDeletedOrder}
+                onPermanentDeleteOrder={requestPermanentDeleteOrder}
+                onToggleRecurringRuleActive={handleToggleRecurringRuleActive}
+                onMarkOrderRead={handleMarkOrderRead}
+                onReleaseNow={handleReleaseOrderNow}
+                onEditOrder={openEditOrderModal}
+                onCloneOrder={openCloneOrderModal}
+                onOpenNewOrder={() => openFreshOrderModal()}
+                onOpenNewSeries={() => setCreateSeriesModalOpen(true)}
+                onOpenRecurringModal={() => setRecurringDirectoryOpen(true)}
+                onOpenSeriesDetail={(sid) => setActiveSeriesId(sid)}
               />
             )}
           </>
         )}
       </main>
 
+      {/* Recurring Rules Directory Modal (Opened from Admin '週期訂單' button) */}
+      {recurringDirectoryOpen && (
+        <div
+          id="recurring-directory-modal"
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="週期訂單排程管理"
+        >
+          <div className="modal-dialog modal-dialog-xl">
+            <div className="modal-header" style={{ marginBottom: 8 }}>
+              <div>
+                <div className="page-eyebrow">RECURRING SCHEDULE CONSOLE</div>
+                <h2 className="modal-title">週期訂單管理</h2>
+              </div>
+              <button
+                type="button"
+                id="recurring-directory-close"
+                className="icon-btn"
+                aria-label="關閉週期訂單管理"
+                onClick={() => setRecurringDirectoryOpen(false)}
+              >
+                <X size={20} />
+              </button>
+            </div>
+            <RecurringRulesView
+              rules={snapshot.recurringRules}
+              personas={snapshot.personas}
+              units={snapshot.units}
+              orderTypes={snapshot.orderTypes}
+              orders={activeOrders}
+              busyRuleId={busyRuleId}
+              onCreateRule={() => {
+                setEditingRecurringRule(null);
+                setRecurringModalOpen(true);
+              }}
+              onEditRule={(rule) => {
+                setEditingRecurringRule(rule);
+                setRecurringModalOpen(true);
+              }}
+              onToggleActive={handleToggleRecurringRuleActive}
+              onTriggerNow={handleTriggerRecurringRuleNow}
+              onRequestDeleteRule={requestDeleteRecurringRule}
+            />
+          </div>
+        </div>
+      )}
+
       {activeSeriesSummary && (
         <SeriesDetailModal
+          terminalMode={terminalMode}
           summary={activeSeriesSummary}
           personas={snapshot.personas}
           units={snapshot.units}
@@ -1271,11 +1634,15 @@ export function App() {
           }}
           onSubmit={handleCreateOrder}
           onUpdate={handleUpdateOrder}
-          onDelete={handleDeleteOrder}
+          onDelete={executeSoftDeleteOrder}
           onAppendSeriesStep={handleAppendSeriesStep}
           onUploadAttachment={handleUploadOrderAttachment}
           onDeleteAttachmentFile={handleDeleteOrderAttachmentFile}
-          onNavigateToPersonas={() => setActiveView('personas')}
+          onNavigateToPersonas={() => {
+            setTerminalMode('admin');
+            setAdminSubTab('personas');
+            setActiveView('board');
+          }}
           onBootstrapStarter={() => handleBootstrapStarterSetup(false)}
           onCreateOrderType={handleCreateOrderType}
           onUpdateOrderType={handleUpdateOrderType}
@@ -1290,7 +1657,11 @@ export function App() {
           orderTypes={snapshot.orderTypes}
           onClose={() => setCreateSeriesModalOpen(false)}
           onSubmit={handleCreateSeries}
-          onNavigateToPersonas={() => setActiveView('personas')}
+          onNavigateToPersonas={() => {
+            setTerminalMode('admin');
+            setAdminSubTab('personas');
+            setActiveView('board');
+          }}
           onBootstrapStarter={() => handleBootstrapStarterSetup(false)}
           onCreateOrderType={handleCreateOrderType}
           onUpdateOrderType={handleUpdateOrderType}

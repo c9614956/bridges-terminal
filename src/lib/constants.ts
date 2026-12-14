@@ -144,6 +144,18 @@ export const CLOSED_TAB_META = {
   endTimeLabel: '結束時間',
 };
 
+export const SOFT_DELETE_RETENTION_DAYS = 7;
+export const SOFT_DELETE_RETENTION_MS =
+  SOFT_DELETE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+export const DELETED_TAB_META = {
+  status: 'deleted' as BoardTabStatus,
+  label: '已刪除',
+  hudCode: 'TRASH (7D)',
+  description: '已刪除的訂單會保留 7 天，期間可隨時恢復，超過 7 天自動永久清除',
+  endTimeLabel: '刪除時間',
+};
+
 export const BOARD_TAB_META: Record<
   BoardTabStatus,
   Omit<StatusMetaInfo, 'status'> & { status: BoardTabStatus }
@@ -154,6 +166,7 @@ export const BOARD_TAB_META: Record<
   closed: CLOSED_TAB_META,
   paused: { ...STATUS_META.paused, status: 'paused' },
   scheduled: { ...SCHEDULED_STATUS_META, status: 'scheduled' },
+  deleted: DELETED_TAB_META,
 };
 
 export const ALL_STATUS_META: Record<OrderStatus, StatusMetaInfo> = {
@@ -162,6 +175,13 @@ export const ALL_STATUS_META: Record<OrderStatus, StatusMetaInfo> = {
 };
 
 export const CLOSED_STATUSES: OrderStatus[] = ['failed', 'cancelled', 'expired'];
+
+export const PORTER_TAB_ORDER: BoardTabStatus[] = [
+  'available',
+  'accepted',
+  'completed',
+  'closed',
+];
 
 export const BOARD_TAB_ORDER: BoardTabStatus[] = [
   'available',
