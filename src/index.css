@@ -3279,84 +3279,12 @@ button {
   );
 }
 
-.compact-series-wave-svg {
+.compact-series-wave-canvas {
   position: absolute;
-  top: -10%;
-  left: -6%;
-  width: 112%;
-  height: 120%;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   display: block;
-}
-
-.ps-wave-ribbon {
-  fill: var(--wave-fill, rgba(112, 206, 162, 0.14));
-  stroke: none;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.ps-wave-line {
-  fill: none;
-  stroke: var(--wave-stroke, rgba(145, 224, 186, 0.42));
-  stroke-width: 1.15;
-  stroke-linecap: round;
-  transform-box: fill-box;
-  transform-origin: center;
-}
-
-.ps-wave-1 {
-  animation: psWaveDriftA 5.2s ease-in-out infinite alternate;
-}
-
-.ps-wave-2 {
-  opacity: 0.84;
-  animation: psWaveDriftB 6.4s ease-in-out infinite alternate;
-}
-
-.ps-wave-3 {
-  opacity: 0.74;
-  animation: psWaveDriftC 4.4s ease-in-out infinite alternate;
-}
-
-.ps-wave-4 {
-  opacity: 0.66;
-  animation: psWaveDriftD 5.8s ease-in-out infinite alternate;
-}
-
-@keyframes psWaveDriftA {
-  0% {
-    transform: translate3d(-10px, 2px, 0) scaleY(0.94);
-  }
-  100% {
-    transform: translate3d(12px, -3px, 0) scaleY(1.08);
-  }
-}
-
-@keyframes psWaveDriftB {
-  0% {
-    transform: translate3d(12px, -2px, 0) scaleY(1.07);
-  }
-  100% {
-    transform: translate3d(-12px, 3px, 0) scaleY(0.92);
-  }
-}
-
-@keyframes psWaveDriftC {
-  0% {
-    transform: translate3d(-9px, -3px, 0) scaleY(0.93);
-  }
-  100% {
-    transform: translate3d(11px, 3px, 0) scaleY(1.09);
-  }
-}
-
-@keyframes psWaveDriftD {
-  0% {
-    transform: translate3d(11px, 3px, 0) scaleY(1.06);
-  }
-  100% {
-    transform: translate3d(-11px, -3px, 0) scaleY(0.93);
-  }
 }
 
 /* Tier 1: 2 tasks — Soft Green (1 wave) */

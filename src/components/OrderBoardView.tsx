@@ -65,6 +65,7 @@ import {
 import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
+import { SeriesWaveCanvas, type SeriesWaveTier } from './SeriesWaveCanvas';
 
 const SORT_PREF_STORAGE_KEY = 'bridges_terminal_sort_pref_v1';
 const VALID_SORT_FIELDS: readonly SortField[] = [
@@ -936,7 +937,7 @@ export function OrderBoardView({
   }
 
   function getSeriesWaveConfig(totalCount: number): {
-    tier: 'green' | 'yellow' | 'orange' | 'red' | 'purple' | 'white';
+    tier: SeriesWaveTier;
     waveCount: 1 | 2 | 3 | 4;
   } {
     if (totalCount <= 2) return { tier: 'green', waveCount: 1 };
@@ -984,65 +985,10 @@ export function OrderBoardView({
           onClick={() => handleToggleSelectOrder(order)}
         >
           {seriesWave && (
-            <span
-              className={`compact-series-wave-bg tier-${seriesWave.tier}`}
-              aria-hidden="true"
-            >
-              <svg
-                className="compact-series-wave-svg"
-                viewBox="0 0 320 60"
-                preserveAspectRatio="none"
-              >
-                {/* Wave 1: gentle left -> tall sweeping crest & trough on right */}
-                <path
-                  className="ps-wave-ribbon ps-wave-1"
-                  d="M -20 33 C 35 32, 80 34, 130 31 C 165 29, 188 18, 215 32 C 238 44, 258 14, 285 28 C 304 38, 322 18, 345 26 L 345 68 L -20 68 Z"
-                />
-                <path
-                  className="ps-wave-line ps-wave-1"
-                  d="M -20 33 C 35 32, 80 34, 130 31 C 165 29, 188 18, 215 32 C 238 44, 258 14, 285 28 C 304 38, 322 18, 345 26"
-                />
-                {/* Wave 2: opposite phase & higher frequency on right, weaving across Wave 1 */}
-                {seriesWave.waveCount >= 2 && (
-                  <>
-                    <path
-                      className="ps-wave-ribbon ps-wave-2"
-                      d="M -20 36 C 40 37, 92 34, 140 37 C 172 39, 194 48, 218 27 C 236 11, 254 46, 276 22 C 294 6, 314 44, 345 24 L 345 68 L -20 68 Z"
-                    />
-                    <path
-                      className="ps-wave-line ps-wave-2"
-                      d="M -20 36 C 40 37, 92 34, 140 37 C 172 39, 194 48, 218 27 C 236 11, 254 46, 276 22 C 294 6, 314 44, 345 24"
-                    />
-                  </>
-                )}
-                {/* Wave 3: tighter harmonic ripple building sharply on right */}
-                {seriesWave.waveCount >= 3 && (
-                  <>
-                    <path
-                      className="ps-wave-ribbon ps-wave-3"
-                      d="M -20 29 C 35 30, 88 28, 136 27 C 166 26, 186 42, 208 22 C 226 8, 244 40, 264 16 C 282 4, 298 48, 320 20 C 332 8, 340 28, 345 22 L 345 68 L -20 68 Z"
-                    />
-                    <path
-                      className="ps-wave-line ps-wave-3"
-                      d="M -20 29 C 35 30, 88 28, 136 27 C 166 26, 186 42, 208 22 C 226 8, 244 40, 264 16 C 282 4, 298 48, 320 20 C 332 8, 340 28, 345 22"
-                    />
-                  </>
-                )}
-                {/* Wave 4: high-frequency counter-wave sweeping low-to-high on far right */}
-                {seriesWave.waveCount >= 4 && (
-                  <>
-                    <path
-                      className="ps-wave-ribbon ps-wave-4"
-                      d="M -20 40 C 42 39, 98 41, 146 39 C 174 37, 192 20, 212 42 C 228 54, 246 16, 268 44 C 286 56, 304 12, 326 38 C 336 48, 342 26, 345 32 L 345 68 L -20 68 Z"
-                    />
-                    <path
-                      className="ps-wave-line ps-wave-4"
-                      d="M -20 40 C 42 39, 98 41, 146 39 C 174 37, 192 20, 212 42 C 228 54, 246 16, 268 44 C 286 56, 304 12, 326 38 C 336 48, 342 26, 345 32"
-                    />
-                  </>
-                )}
-              </svg>
-            </span>
+            <SeriesWaveCanvas
+              tier={seriesWave.tier}
+              waveCount={seriesWave.waveCount}
+            />
           )}
           {isUnread && (
             <span className="order-new-badge" aria-label="未讀新訂單">
