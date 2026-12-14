@@ -935,11 +935,26 @@ export function OrderBoardView({
     );
   }
 
+  function getSeriesWaveConfig(totalCount: number): {
+    tier: 'green' | 'yellow' | 'orange' | 'red' | 'purple' | 'white';
+    waveCount: 1 | 2 | 3 | 4;
+  } {
+    if (totalCount <= 2) return { tier: 'green', waveCount: 1 };
+    if (totalCount <= 4) return { tier: 'yellow', waveCount: 2 };
+    if (totalCount <= 6) return { tier: 'orange', waveCount: 3 };
+    if (totalCount <= 8) return { tier: 'red', waveCount: 4 };
+    if (totalCount <= 11) return { tier: 'purple', waveCount: 4 };
+    return { tier: 'white', waveCount: 4 };
+  }
+
   function renderCompactOrderSlot(order: Order) {
     const orderType = typeById.get(order.orderTypeId);
     const orderSeriesSummary = order.seriesId
       ? seriesSummaryById.get(order.seriesId)
       : undefined;
+    const seriesWave = orderSeriesSummary
+      ? getSeriesWaveConfig(orderSeriesSummary.totalCount)
+      : null;
     const isSelected = selectedOrder?.id === order.id;
     const isClosingInline = closingOrder?.id === order.id;
     const showInlineDetail = isSelected || isClosingInline;
@@ -959,6 +974,7 @@ export function OrderBoardView({
             orderSeriesSummary ? ' has-series-subtitle' : ''
           }`}
           data-order-code={order.orderCode}
+          data-series-wave-tier={seriesWave?.tier}
           aria-expanded={isSelected}
           title={
             order.isTimed && order.deadlineAt
@@ -967,6 +983,63 @@ export function OrderBoardView({
           }
           onClick={() => handleToggleSelectOrder(order)}
         >
+          {seriesWave && (
+            <span
+              className={`compact-series-wave-bg tier-${seriesWave.tier}`}
+              aria-hidden="true"
+            >
+              <svg
+                className="compact-series-wave-svg"
+                viewBox="0 0 260 60"
+                preserveAspectRatio="none"
+              >
+                <path
+                  className="ps-wave-ribbon ps-wave-1"
+                  d="M -20 34 C 35 16, 85 48, 145 28 C 195 11, 235 42, 285 24 L 285 68 L -20 68 Z"
+                />
+                <path
+                  className="ps-wave-line ps-wave-1"
+                  d="M -20 34 C 35 16, 85 48, 145 28 C 195 11, 235 42, 285 24"
+                />
+                {seriesWave.waveCount >= 2 && (
+                  <>
+                    <path
+                      className="ps-wave-ribbon ps-wave-2"
+                      d="M -20 42 C 40 24, 95 54, 155 34 C 205 18, 240 46, 285 30 L 285 68 L -20 68 Z"
+                    />
+                    <path
+                      className="ps-wave-line ps-wave-2"
+                      d="M -20 42 C 40 24, 95 54, 155 34 C 205 18, 240 46, 285 30"
+                    />
+                  </>
+                )}
+                {seriesWave.waveCount >= 3 && (
+                  <>
+                    <path
+                      className="ps-wave-ribbon ps-wave-3"
+                      d="M -20 26 C 30 42, 90 14, 150 32 C 200 46, 242 18, 285 36 L 285 68 L -20 68 Z"
+                    />
+                    <path
+                      className="ps-wave-line ps-wave-3"
+                      d="M -20 26 C 30 42, 90 14, 150 32 C 200 46, 242 18, 285 36"
+                    />
+                  </>
+                )}
+                {seriesWave.waveCount >= 4 && (
+                  <>
+                    <path
+                      className="ps-wave-ribbon ps-wave-4"
+                      d="M -20 48 C 45 32, 105 18, 162 40 C 210 56, 248 24, 285 42 L 285 68 L -20 68 Z"
+                    />
+                    <path
+                      className="ps-wave-line ps-wave-4"
+                      d="M -20 48 C 45 32, 105 18, 162 40 C 210 56, 248 24, 285 42"
+                    />
+                  </>
+                )}
+              </svg>
+            </span>
+          )}
           {isUnread && (
             <span className="order-new-badge" aria-label="未讀新訂單">
               NEW
