@@ -1,7 +1,17 @@
 import { useRef, useState } from 'react';
-import { Camera, Shield, Trash2, User } from 'lucide-react';
+import { Camera, Eye, EyeOff, Shield, Trash2, User } from 'lucide-react';
 import type { TerminalMode } from '../types/domain';
 import { HoverImageTrigger } from './ImageZoomPreview';
+
+const AVATAR_HIDDEN_STORAGE_KEY = 'bridges_terminal_avatar_hidden_v1';
+
+function loadAvatarHidden(): boolean {
+  try {
+    return window.localStorage.getItem(AVATAR_HIDDEN_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 interface TerminalProfileCardProps {
   terminalMode: TerminalMode;
@@ -20,10 +30,26 @@ export function TerminalProfileCard({
 }: TerminalProfileCardProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [photoHidden, setPhotoHidden] = useState(loadAvatarHidden);
 
   const isAdmin = terminalMode === 'admin';
   const roleLabel = isAdmin ? '訂單管理員' : 'BRIDGES 外送員';
   const uploadHint = isAdmin ? '上傳管理員照片' : '上傳外送員照片';
+
+  function handleToggleVisibility() {
+    setPhotoHidden((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          AVATAR_HIDDEN_STORAGE_KEY,
+          next ? 'true' : 'false',
+        );
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }
 
   async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
@@ -48,7 +74,20 @@ export function TerminalProfileCard({
         <span className="ds-corner ds-corner-bl" aria-hidden="true" />
         <span className="ds-corner ds-corner-br" aria-hidden="true" />
 
-        {avatarUrl ? (
+        {photoHidden ? (
+          <button
+            type="button"
+            className="ds-portrait-empty"
+            title="點擊顯示照片"
+            aria-label="點擊顯示照片"
+            onClick={handleToggleVisibility}
+          >
+            <div className="ds-portrait-silhouette">
+              <EyeOff size={28} />
+            </div>
+            <span className="ds-portrait-empty-hint">照片已隱藏</span>
+          </button>
+        ) : avatarUrl ? (
           <HoverImageTrigger
             src={avatarUrl}
             alt={roleLabel}
@@ -85,14 +124,25 @@ export function TerminalProfileCard({
         <div className="ds-profile-actions">
           <button
             type="button"
+            id="btn-toggle-terminal-avatar-visibility"
+            className="ds-profile-action-btn"
+            aria-pressed={photoHidden}
+            title={photoHidden ? '顯示照片' : '隱藏照片'}
+            aria-label={photoHidden ? '顯示照片' : '隱藏照片'}
+            onClick={handleToggleVisibility}
+          >
+            {photoHidden ? <EyeOff size={13} /> : <Eye size={13} />}
+          </button>
+          <button
+            type="button"
             id="btn-upload-terminal-avatar"
             className="ds-profile-action-btn"
             disabled={busy}
             title={avatarUrl ? '更換照片' : uploadHint}
+            aria-label={avatarUrl ? '更換照片' : uploadHint}
             onClick={() => fileInputRef.current?.click()}
           >
-            <Camera size={12} />
-            <span>{busy ? '處理中...' : avatarUrl ? '更換' : '上傳'}</span>
+            <Camera size={13} />
           </button>
           {avatarUrl && (
             <button
@@ -107,7 +157,7 @@ export function TerminalProfileCard({
                 void onRemoveAvatar();
               }}
             >
-              <Trash2 size={12} />
+              <Trash2 size={13} />
             </button>
           )}
         </div>
