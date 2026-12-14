@@ -259,8 +259,14 @@ export function OrderBoardView({
   const [closingOrderId, setClosingOrderId] = useState<string | null>(null);
   const [adminReadMap, setAdminReadMap] = useState<Record<string, string>>(loadAdminReadMap);
   const [flyingCard, setFlyingCard] = useState<FlyingCardState | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const closeTimerRef = useRef<number | null>(null);
   const flyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   useEffect(() => {
     try {
@@ -1161,7 +1167,7 @@ export function OrderBoardView({
 
   function getTimedBreathDurationSec(deadlineAt: string | null | undefined): string {
     if (!deadlineAt) return '2.5s';
-    const remainingMs = new Date(deadlineAt).getTime() - now.getTime();
+    const remainingMs = new Date(deadlineAt).getTime() - nowMs;
     const remainingHours = remainingMs / (1000 * 60 * 60);
     if (remainingHours <= 24) return '1s';
     if (remainingHours <= 48) return '1.5s';
