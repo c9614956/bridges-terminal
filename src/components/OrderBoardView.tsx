@@ -64,6 +64,7 @@ import {
   playOrderExpandSound,
 } from '../lib/soundEffects';
 import { AuroraBackdrop } from './AuroraBackdrop';
+import { CircuitBackdrop } from './CircuitBackdrop';
 import { HoverImageTrigger } from './ImageZoomPreview';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
@@ -1266,8 +1267,13 @@ export function OrderBoardView({
   }
 
   return (
-    <section aria-labelledby="board-heading" style={{ position: 'relative', zIndex: 1 }}>
+    <section
+      aria-labelledby="board-heading"
+      data-active-status={activeStatus}
+      style={{ position: 'relative', zIndex: 1 }}
+    >
       <AuroraBackdrop activeStatus={activeStatus} />
+      <CircuitBackdrop terminalMode={terminalMode} />
       {!isAdmin ? (
         <div className="page-header">
           <div>
