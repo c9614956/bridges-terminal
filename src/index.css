@@ -83,17 +83,18 @@ button {
   border-right: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  padding: 22px 18px;
-  gap: 20px;
+  padding: 20px 16px;
+  gap: 15px;
   position: sticky;
   top: 0;
   height: 100vh;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .brand-block {
   border-bottom: 1px solid var(--border-subtle);
-  padding-bottom: 16px;
+  padding-bottom: 14px;
 }
 
 .brand-eyebrow {
@@ -102,15 +103,17 @@ button {
   letter-spacing: 0.14em;
   color: var(--accent-cyan);
   text-transform: uppercase;
+  white-space: nowrap;
 }
 
 .brand-title {
   font-family: var(--font-display);
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 700;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   color: var(--text-primary);
   margin: 2px 0 4px;
+  white-space: nowrap;
 }
 
 .brand-clock {
@@ -2835,7 +2838,7 @@ button {
 .ds-portrait-frame {
   position: relative;
   width: 100%;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 1 / 1;
   border-radius: 3px;
   background:
     radial-gradient(circle at 50% 35%, var(--accent-cyan-soft), transparent 72%),

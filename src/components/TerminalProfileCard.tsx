@@ -22,7 +22,6 @@ export function TerminalProfileCard({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const isAdmin = terminalMode === 'admin';
-  const idCode = isAdmin ? 'BRIDGES CMD // ADMIN' : 'BRIDGES ID // PORTER';
   const roleLabel = isAdmin ? '訂單管理員' : 'BRIDGES 外送員';
   const uploadHint = isAdmin ? '上傳管理員照片' : '上傳外送員照片';
 
@@ -43,14 +42,6 @@ export function TerminalProfileCard({
       className={`ds-profile-card ${isAdmin ? 'is-admin' : 'is-porter'}`}
       id="sidebar-profile-card"
     >
-      <div className="ds-profile-topbar">
-        <span className="ds-profile-code">{idCode}</span>
-        <span className="ds-profile-status">
-          <span className="ds-profile-pulse" />
-          LINKED
-        </span>
-      </div>
-
       <div className="ds-portrait-frame">
         <span className="ds-corner ds-corner-tl" aria-hidden="true" />
         <span className="ds-corner ds-corner-tr" aria-hidden="true" />
@@ -87,9 +78,6 @@ export function TerminalProfileCard({
         )}
 
         <div className="ds-portrait-scanline" aria-hidden="true" />
-        <div className="ds-portrait-hud-tag" aria-hidden="true">
-          {isAdmin ? 'CMD-01' : 'SAM-01'}
-        </div>
       </div>
 
       <div className="ds-profile-footer">
