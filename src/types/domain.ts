@@ -130,9 +130,12 @@ export interface CreateRecurringRuleInput {
 
 export type UpdateRecurringRuleInput = CreateRecurringRuleInput;
 
+export type UnitInnerSortMode = 'lv_desc' | 'lv_asc' | 'date_desc' | 'date_asc';
+
 export interface Unit {
   id: string;
   name: string;
+  logoUrl?: string | null;
   createdAt: string;
 }
 

@@ -57,8 +57,8 @@ const LOCAL_STORAGE_KEY = 'bridges_terminal_v1';
 export interface TerminalDataService {
   readonly mode: DataMode;
   loadSnapshot(): Promise<TerminalSnapshot>;
-  createUnit(name: string): Promise<Unit>;
-  renameUnit(id: string, name: string): Promise<Unit>;
+  createUnit(name: string, logoUrl?: string | null): Promise<Unit>;
+  renameUnit(id: string, name: string, logoUrl?: string | null): Promise<Unit>;
   deleteUnit(id: string): Promise<void>;
   createPersona(input: {
     unitId: string;
@@ -144,10 +144,11 @@ export interface TerminalDataService {
     input: {
       title: string;
       description: string;
+      personaId?: string;
       completionBonusBase?: number;
       completionBonusScaled?: number;
     },
-  ): Promise<OrderSeries>;
+  ): Promise<{ series: OrderSeries; updatedOrders: Order[] }>;
   appendSeriesStep(
     seriesId: string,
     step: CreateSeriesStepInput,
@@ -449,7 +450,7 @@ export class LocalDataService implements TerminalDataService {
     return snapshot;
   }
 
-  async createUnit(name: string): Promise<Unit> {
+  async createUnit(name: string, logoUrl?: string | null): Promise<Unit> {
     const clean = name.trim();
     if (!clean) throw new Error('單位名稱不可為空');
     const snapshot = readLocalSnapshot();
@@ -459,13 +460,18 @@ export class LocalDataService implements TerminalDataService {
     const unit: Unit = {
       id: generateId(),
       name: clean,
+      logoUrl: logoUrl ?? null,
       createdAt: new Date().toISOString(),
     };
     writeLocalSnapshot({ ...snapshot, units: [...snapshot.units, unit] });
     return unit;
   }
 
-  async renameUnit(id: string, name: string): Promise<Unit> {
+  async renameUnit(
+    id: string,
+    name: string,
+    logoUrl?: string | null,
+  ): Promise<Unit> {
     const clean = name.trim();
     if (!clean) throw new Error('單位名稱不可為空');
     const snapshot = readLocalSnapshot();
@@ -475,7 +481,11 @@ export class LocalDataService implements TerminalDataService {
     let updated: Unit | null = null;
     const units = snapshot.units.map((u) => {
       if (u.id === id) {
-        updated = { ...u, name: clean };
+        updated = {
+          ...u,
+          name: clean,
+          logoUrl: logoUrl !== undefined ? logoUrl : (u.logoUrl ?? null),
+        };
         return updated;
       }
       return u;
@@ -1131,18 +1141,23 @@ export class LocalDataService implements TerminalDataService {
     input: {
       title: string;
       description: string;
+      personaId?: string;
       completionBonusBase?: number;
       completionBonusScaled?: number;
     },
-  ): Promise<OrderSeries> {
+  ): Promise<{ series: OrderSeries; updatedOrders: Order[] }> {
     const clean = input.title.trim();
     if (!clean) throw new Error('系列名稱不可為空');
     const snapshot = readLocalSnapshot();
     let updated: OrderSeries | null = null;
+    let personaChanged = false;
     const nextSeries = snapshot.series.map((s) => {
       if (s.id === seriesId) {
+        const nextPersonaId = input.personaId?.trim() || s.personaId;
+        personaChanged = nextPersonaId !== s.personaId;
         updated = {
           ...s,
+          personaId: nextPersonaId,
           title: clean,
           description: input.description.trim(),
           completionBonusBase:
@@ -1159,8 +1174,20 @@ export class LocalDataService implements TerminalDataService {
       return s;
     });
     if (!updated) throw new Error('找不到指定系列訂單');
-    writeLocalSnapshot({ ...snapshot, series: nextSeries });
-    return updated;
+    const finalSeries: OrderSeries = updated;
+    const updatedOrders: Order[] = [];
+    const nextOrders = personaChanged
+      ? snapshot.orders.map((o) => {
+          if (o.seriesId === seriesId) {
+            const nextOrder = { ...o, personaId: finalSeries.personaId };
+            updatedOrders.push(nextOrder);
+            return nextOrder;
+          }
+          return o;
+        })
+      : snapshot.orders;
+    writeLocalSnapshot({ ...snapshot, series: nextSeries, orders: nextOrders });
+    return { series: finalSeries, updatedOrders };
   }
 
   async appendSeriesStep(
@@ -1502,6 +1529,7 @@ interface DbUnitRow {
   id: string;
   owner_id: string;
   name: string;
+  logo_url?: string | null;
   created_at: string;
 }
 
@@ -1627,6 +1655,7 @@ function mapUnit(row: DbUnitRow): Unit {
   return {
     id: row.id,
     name: row.name,
+    logoUrl: row.logo_url ?? null,
     createdAt: row.created_at,
   };
 }
@@ -1843,26 +1872,38 @@ export class SupabaseDataService implements TerminalDataService {
     };
   }
 
-  async createUnit(name: string): Promise<Unit> {
+  async createUnit(name: string, logoUrl?: string | null): Promise<Unit> {
     const clean = name.trim();
     if (!clean) throw new Error('單位名稱不可為空');
     const client = this.getClient();
     const { data, error } = await client
       .from('units')
-      .insert({ owner_id: this.ownerId, name: clean })
+      .insert({
+        owner_id: this.ownerId,
+        name: clean,
+        logo_url: logoUrl ?? null,
+      })
       .select()
       .single();
     if (error) throw translatePgError(error, '建立單位失敗');
     return mapUnit(data as DbUnitRow);
   }
 
-  async renameUnit(id: string, name: string): Promise<Unit> {
+  async renameUnit(
+    id: string,
+    name: string,
+    logoUrl?: string | null,
+  ): Promise<Unit> {
     const clean = name.trim();
     if (!clean) throw new Error('單位名稱不可為空');
     const client = this.getClient();
+    const patch: { name: string; logo_url?: string | null } = { name: clean };
+    if (logoUrl !== undefined) {
+      patch.logo_url = logoUrl;
+    }
     const { data, error } = await client
       .from('units')
-      .update({ name: clean })
+      .update(patch)
       .eq('id', id)
       .select()
       .single();
@@ -2901,22 +2942,27 @@ export class SupabaseDataService implements TerminalDataService {
     input: {
       title: string;
       description: string;
+      personaId?: string;
       completionBonusBase?: number;
       completionBonusScaled?: number;
     },
-  ): Promise<OrderSeries> {
+  ): Promise<{ series: OrderSeries; updatedOrders: Order[] }> {
     const clean = input.title.trim();
     if (!clean) throw new Error('系列名稱不可為空');
     const client = this.getClient();
     const patch: {
       title: string;
       description: string;
+      persona_id?: string;
       completion_bonus_base?: number;
       completion_bonus_scaled?: number;
     } = {
       title: clean,
       description: input.description.trim(),
     };
+    if (input.personaId?.trim()) {
+      patch.persona_id = input.personaId.trim();
+    }
     if (input.completionBonusBase !== undefined) {
       patch.completion_bonus_base = Math.max(
         0,
@@ -2936,7 +2982,20 @@ export class SupabaseDataService implements TerminalDataService {
       .select()
       .single();
     if (error) throw translatePgError(error, '更新系列資訊失敗');
-    return mapSeries(data as DbOrderSeriesRow);
+    const updatedSeries = mapSeries(data as DbOrderSeriesRow);
+
+    let updatedOrders: Order[] = [];
+    if (patch.persona_id) {
+      const { data: orderRows, error: ordErr } = await client
+        .from('orders')
+        .update({ persona_id: patch.persona_id })
+        .eq('series_id', seriesId)
+        .select();
+      if (ordErr) throw translatePgError(ordErr, '同步更新系列訂單發起人失敗');
+      updatedOrders = ((orderRows as DbOrderRow[] | null) ?? []).map(mapOrder);
+    }
+
+    return { series: updatedSeries, updatedOrders };
   }
 
   async appendSeriesStep(

@@ -1088,17 +1088,30 @@ export function App() {
     input: {
       title: string;
       description: string;
+      personaId?: string;
       completionBonusBase?: number;
       completionBonusScaled?: number;
     },
   ) {
     if (!service) return;
-    const updated = await service.updateSeries(seriesId, input);
+    const { series: updated, updatedOrders } = await service.updateSeries(
+      seriesId,
+      input,
+    );
+    const orderPatchMap = new Map(updatedOrders.map((o) => [o.id, o]));
     setSnapshot((prev) => ({
       ...prev,
       series: prev.series.map((s) => (s.id === seriesId ? updated : s)),
+      orders:
+        orderPatchMap.size > 0
+          ? prev.orders.map((o) => orderPatchMap.get(o.id) ?? o)
+          : prev.orders,
     }));
-    showToast(`已更新系列「${updated.title}」`);
+    showToast(
+      orderPatchMap.size > 0
+        ? `已更新系列「${updated.title}」並同步發起人至全系列 ${orderPatchMap.size} 筆訂單`
+        : `已更新系列「${updated.title}」`,
+    );
   }
 
   async function handleAppendSeriesStep(
@@ -1156,15 +1169,19 @@ export function App() {
   }
 
   // Unit & Persona mutations
-  async function handleCreateUnit(name: string) {
+  async function handleCreateUnit(name: string, logoUrl?: string | null) {
     if (!service) return;
-    const unit = await service.createUnit(name);
+    const unit = await service.createUnit(name, logoUrl);
     setSnapshot((prev) => ({ ...prev, units: [...prev.units, unit] }));
   }
 
-  async function handleRenameUnit(id: string, name: string) {
+  async function handleRenameUnit(
+    id: string,
+    name: string,
+    logoUrl?: string | null,
+  ) {
     if (!service) return;
-    const unit = await service.renameUnit(id, name);
+    const unit = await service.renameUnit(id, name, logoUrl);
     setSnapshot((prev) => ({
       ...prev,
       units: prev.units.map((u) => (u.id === id ? unit : u)),

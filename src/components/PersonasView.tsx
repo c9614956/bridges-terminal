@@ -30,8 +30,8 @@ interface PersonasViewProps {
   orderTypes: OrderType[];
   series?: OrderSeries[];
   ledger: LikesLedgerEntry[];
-  onCreateUnit: (name: string) => Promise<void>;
-  onRenameUnit: (id: string, name: string) => Promise<void>;
+  onCreateUnit: (name: string, logoUrl?: string | null) => Promise<void>;
+  onRenameUnit: (id: string, name: string, logoUrl?: string | null) => Promise<void>;
   onDeleteUnit: (id: string) => Promise<void>;
   onCreatePersona: (input: {
     unitId: string;
@@ -76,8 +76,11 @@ export function PersonasView({
   onOpenSeriesDetail,
 }: PersonasViewProps) {
   const [newUnitName, setNewUnitName] = useState('');
+  const [newUnitLogoUrl, setNewUnitLogoUrl] = useState<string | null>(null);
   const [editingUnitId, setEditingUnitId] = useState<string | null>(null);
   const [editingUnitName, setEditingUnitName] = useState('');
+  const [editingUnitLogoUrl, setEditingUnitLogoUrl] = useState<string | null>(null);
+  const [uploadingUnitLogo, setUploadingUnitLogo] = useState(false);
 
   const [selectedPersonaId, setSelectedPersonaId] = useState<string>(
     personas[0]?.id ?? '',
@@ -100,6 +103,8 @@ export function PersonasView({
 
   const formFileInputRef = useRef<HTMLInputElement | null>(null);
   const detailFileInputRef = useRef<HTMLInputElement | null>(null);
+  const newUnitLogoInputRef = useRef<HTMLInputElement | null>(null);
+  const editUnitLogoInputRef = useRef<HTMLInputElement | null>(null);
 
   const unitById = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const typeById = useMemo(
@@ -130,14 +135,38 @@ export function PersonasView({
     });
   }, [orders, selectedPersona, detailStatusFilter]);
 
+  async function handleUploadUnitLogo(
+    e: ChangeEvent<HTMLInputElement>,
+    target: 'new' | 'edit',
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setFeedbackError(null);
+    setUploadingUnitLogo(true);
+    try {
+      const url = await onUploadAvatar(file);
+      if (target === 'new') {
+        setNewUnitLogoUrl(url);
+      } else {
+        setEditingUnitLogoUrl(url);
+      }
+    } catch (err) {
+      setFeedbackError(err instanceof Error ? err.message : '上傳單位圖案失敗');
+    } finally {
+      setUploadingUnitLogo(false);
+    }
+  }
+
   async function handleAddUnit(e: FormEvent) {
     e.preventDefault();
     setFeedbackError(null);
     if (!newUnitName.trim()) return;
     setBusy(true);
     try {
-      await onCreateUnit(newUnitName);
+      await onCreateUnit(newUnitName, newUnitLogoUrl);
       setNewUnitName('');
+      setNewUnitLogoUrl(null);
     } catch (err) {
       setFeedbackError(err instanceof Error ? err.message : '新增單位失敗');
     } finally {
@@ -149,10 +178,11 @@ export function PersonasView({
     setFeedbackError(null);
     setBusy(true);
     try {
-      await onRenameUnit(id, editingUnitName);
+      await onRenameUnit(id, editingUnitName, editingUnitLogoUrl);
       setEditingUnitId(null);
+      setEditingUnitLogoUrl(null);
     } catch (err) {
-      setFeedbackError(err instanceof Error ? err.message : '更新單位名稱失敗');
+      setFeedbackError(err instanceof Error ? err.message : '更新單位失敗');
     } finally {
       setBusy(false);
     }
@@ -309,6 +339,41 @@ export function PersonasView({
           style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}
         >
           <input
+            ref={newUnitLogoInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            onChange={(e) => void handleUploadUnitLogo(e, 'new')}
+          />
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            disabled={busy || uploadingUnitLogo}
+            title="上傳單位 LOGO 圖案（選填）"
+            onClick={() => newUnitLogoInputRef.current?.click()}
+          >
+            {newUnitLogoUrl ? (
+              <img
+                src={newUnitLogoUrl}
+                alt="新單位 LOGO"
+                className="unit-logo-icon"
+              />
+            ) : (
+              <Camera size={14} />
+            )}
+            <span>{uploadingUnitLogo ? '上傳中...' : newUnitLogoUrl ? '更換 LOGO' : '單位 LOGO'}</span>
+          </button>
+          {newUnitLogoUrl && (
+            <button
+              type="button"
+              className="icon-btn"
+              title="移除預覽 LOGO"
+              onClick={() => setNewUnitLogoUrl(null)}
+            >
+              <X size={14} />
+            </button>
+          )}
+          <input
             id="new-unit-input"
             type="text"
             className="input-control"
@@ -321,18 +386,53 @@ export function PersonasView({
             type="submit"
             id="add-unit-btn"
             className="btn btn-primary btn-sm"
-            disabled={busy || !newUnitName.trim()}
+            disabled={busy || uploadingUnitLogo || !newUnitName.trim()}
           >
             <Plus size={15} />
             新增單位
           </button>
         </form>
 
+        <input
+          ref={editUnitLogoInputRef}
+          type="file"
+          accept="image/*"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleUploadUnitLogo(e, 'edit')}
+        />
+
         <div className="unit-chip-list">
           {units.map((unit) => (
             <div key={unit.id} className="unit-chip">
               {editingUnitId === unit.id ? (
                 <>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    title="上傳或更換單位 LOGO"
+                    disabled={busy || uploadingUnitLogo}
+                    onClick={() => editUnitLogoInputRef.current?.click()}
+                  >
+                    {editingUnitLogoUrl ? (
+                      <img
+                        src={editingUnitLogoUrl}
+                        alt="單位 LOGO"
+                        className="unit-logo-icon"
+                      />
+                    ) : (
+                      <Camera size={13} />
+                    )}
+                  </button>
+                  {editingUnitLogoUrl && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      title="移除單位 LOGO"
+                      onClick={() => setEditingUnitLogoUrl(null)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  )}
                   <input
                     type="text"
                     className="input-control"
@@ -352,21 +452,32 @@ export function PersonasView({
                     type="button"
                     className="icon-btn"
                     title="取消"
-                    onClick={() => setEditingUnitId(null)}
+                    onClick={() => {
+                      setEditingUnitId(null);
+                      setEditingUnitLogoUrl(null);
+                    }}
                   >
                     <X size={14} />
                   </button>
                 </>
               ) : (
                 <>
+                  {unit.logoUrl && (
+                    <img
+                      src={unit.logoUrl}
+                      alt={`${unit.name} LOGO`}
+                      className="unit-logo-icon"
+                    />
+                  )}
                   <span>{unit.name}</span>
                   <button
                     type="button"
                     className="icon-btn"
-                    title="編輯單位名稱"
+                    title="編輯單位名稱與 LOGO"
                     onClick={() => {
                       setEditingUnitId(unit.id);
                       setEditingUnitName(unit.name);
+                      setEditingUnitLogoUrl(unit.logoUrl ?? null);
                     }}
                   >
                     <Edit2 size={13} />

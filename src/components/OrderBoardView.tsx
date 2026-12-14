@@ -37,6 +37,7 @@ import type {
   SortField,
   TerminalMode,
   Unit,
+  UnitInnerSortMode,
 } from '../types/domain';
 import {
   ALL_STATUS_META,
@@ -69,7 +70,41 @@ import { PersonaAvatar } from './PersonaAvatar';
 import { SeriesWaveCanvas, type SeriesWaveTier } from './SeriesWaveCanvas';
 
 const SORT_PREF_STORAGE_KEY = 'bridges_terminal_sort_pref_v1';
+const UNIT_INNER_SORT_STORAGE_KEY = 'bridges_terminal_unit_inner_sort_v1';
 const ADMIN_READ_STORAGE_KEY = 'bridges_terminal_admin_read_v1';
+
+const UNIT_INNER_SORT_CYCLE: readonly UnitInnerSortMode[] = [
+  'lv_desc',
+  'lv_asc',
+  'date_desc',
+  'date_asc',
+];
+
+function loadSavedUnitInnerSort(): UnitInnerSortMode {
+  try {
+    const raw = window.localStorage.getItem(UNIT_INNER_SORT_STORAGE_KEY);
+    if (raw && UNIT_INNER_SORT_CYCLE.includes(raw as UnitInnerSortMode)) {
+      return raw as UnitInnerSortMode;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'lv_desc';
+}
+
+interface FlyingCardState {
+  id: number;
+  orderCode: string;
+  title: string;
+  difficulty: number;
+  targetTab: BoardTabStatus;
+  fromLeft: number;
+  fromTop: number;
+  fromWidth: number;
+  fromHeight: number;
+  dx: number;
+  dy: number;
+}
 
 function loadAdminReadMap(): Record<string, string> {
   try {
@@ -210,6 +245,9 @@ export function OrderBoardView({
   const [filterTypeId, setFilterTypeId] = useState<string>('all');
   const [sortPref, setSortPref] = useState(loadSavedSortPreference);
   const { sortBy, sortDirection } = sortPref;
+  const [unitInnerSort, setUnitInnerSort] = useState<UnitInnerSortMode>(
+    loadSavedUnitInnerSort,
+  );
   const [collapsedUnits, setCollapsedUnits] = useState<Record<string, boolean>>({});
   const [bootstrapping, setBootstrapping] = useState(false);
   const [typeModalOpen, setTypeModalOpen] = useState(false);
@@ -217,7 +255,73 @@ export function OrderBoardView({
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
   const [closingOrderId, setClosingOrderId] = useState<string | null>(null);
   const [adminReadMap, setAdminReadMap] = useState<Record<string, string>>(loadAdminReadMap);
+  const [flyingCard, setFlyingCard] = useState<FlyingCardState | null>(null);
   const closeTimerRef = useRef<number | null>(null);
+  const flyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(UNIT_INNER_SORT_STORAGE_KEY, unitInnerSort);
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [unitInnerSort]);
+
+  function cycleUnitInnerSort() {
+    setUnitInnerSort((prev) => {
+      const idx = UNIT_INNER_SORT_CYCLE.indexOf(prev);
+      return UNIT_INNER_SORT_CYCLE[(idx + 1) % UNIT_INNER_SORT_CYCLE.length];
+    });
+  }
+
+  function triggerFlyToTab(order: Order, targetTab: BoardTabStatus) {
+    const cardEl =
+      document.querySelector(
+        `.order-desktop-detail-pane .order-card[data-order-code="${order.orderCode}"]`,
+      ) ??
+      document.querySelector(
+        `.order-card[data-order-code="${order.orderCode}"]`,
+      );
+    const tabEl = document.getElementById(`tab-${targetTab}`);
+    if (!cardEl || !tabEl) return;
+
+    const cardRect = cardEl.getBoundingClientRect();
+    const tabRect = tabEl.getBoundingClientRect();
+    if (cardRect.width <= 0 || cardRect.height <= 0) return;
+
+    const fromCenterX = cardRect.left + cardRect.width / 2;
+    const fromCenterY = cardRect.top + cardRect.height / 2;
+    const toCenterX = tabRect.left + tabRect.width / 2;
+    const toCenterY = tabRect.top + tabRect.height / 2;
+
+    if (flyTimerRef.current !== null) {
+      window.clearTimeout(flyTimerRef.current);
+    }
+    setFlyingCard({
+      id: Date.now(),
+      orderCode: order.orderCode,
+      title: order.title,
+      difficulty: order.difficulty,
+      targetTab,
+      fromLeft: cardRect.left,
+      fromTop: cardRect.top,
+      fromWidth: cardRect.width,
+      fromHeight: cardRect.height,
+      dx: toCenterX - fromCenterX,
+      dy: toCenterY - fromCenterY,
+    });
+
+    flyTimerRef.current = window.setTimeout(() => {
+      flyTimerRef.current = null;
+      setFlyingCard(null);
+      tabEl.classList.remove('tab-arrival-pulse');
+      void tabEl.offsetWidth;
+      tabEl.classList.add('tab-arrival-pulse');
+      window.setTimeout(() => {
+        tabEl.classList.remove('tab-arrival-pulse');
+      }, 420);
+    }, 430);
+  }
 
   useEffect(() => {
     try {
@@ -396,9 +500,15 @@ export function OrderBoardView({
   const unitGroups = useMemo(
     () =>
       sortBy === 'unit'
-        ? groupOrdersByUnit(displayedOrders, personas, units, sortDirection)
+        ? groupOrdersByUnit(
+            displayedOrders,
+            personas,
+            units,
+            sortDirection,
+            unitInnerSort,
+          )
         : [],
-    [sortBy, displayedOrders, personas, units, sortDirection],
+    [sortBy, displayedOrders, personas, units, sortDirection, unitInnerSort],
   );
 
   const selectedOrder = useMemo(
@@ -798,7 +908,10 @@ export function OrderBoardView({
                       type="button"
                       className="btn btn-primary btn-sm"
                       disabled={isBusy}
-                      onClick={() => onAccept(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, 'accepted');
+                        onAccept(order.id);
+                      }}
                     >
                       承接訂單
                     </button>
@@ -810,7 +923,10 @@ export function OrderBoardView({
                         type="button"
                         className="btn btn-success btn-sm"
                         disabled={isBusy}
-                        onClick={() => onComplete(order.id)}
+                        onClick={() => {
+                          triggerFlyToTab(order, 'completed');
+                          onComplete(order.id);
+                        }}
                       >
                         <CheckCircle2 size={14} />
                         交付結案
@@ -819,7 +935,10 @@ export function OrderBoardView({
                         type="button"
                         className="btn btn-ghost btn-sm"
                         disabled={isBusy}
-                        onClick={() => onReturn(order.id)}
+                        onClick={() => {
+                          triggerFlyToTab(order, 'available');
+                          onReturn(order.id);
+                        }}
                       >
                         <RotateCcw size={14} />
                         退回待承接
@@ -828,7 +947,10 @@ export function OrderBoardView({
                         type="button"
                         className="btn btn-danger btn-sm"
                         disabled={isBusy}
-                        onClick={() => onFail(order.id)}
+                        onClick={() => {
+                          triggerFlyToTab(order, 'closed');
+                          onFail(order.id);
+                        }}
                       >
                         <XCircle size={14} />
                         宣告失敗
@@ -842,7 +964,10 @@ export function OrderBoardView({
                       className="btn btn-ghost btn-sm"
                       data-action="reopen-order"
                       disabled={isBusy}
-                      onClick={() => onReopen(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, 'accepted');
+                        onReopen(order.id);
+                      }}
                     >
                       <RotateCcw size={14} />
                       退回已承接
@@ -855,7 +980,10 @@ export function OrderBoardView({
                       className="btn btn-ghost btn-sm"
                       data-action="restore-order"
                       disabled={isBusy}
-                      onClick={() => onRestore(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, 'accepted');
+                        onRestore(order.id);
+                      }}
                     >
                       <RotateCcw size={14} />
                       退回已承接
@@ -870,7 +998,10 @@ export function OrderBoardView({
                       type="button"
                       className="btn btn-primary btn-sm"
                       disabled={isBusy}
-                      onClick={() => onReleaseNow(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, order.autoAccept ? 'accepted' : 'available');
+                        onReleaseNow(order.id);
+                      }}
                     >
                       <Play size={13} />
                       立即釋出
@@ -883,7 +1014,10 @@ export function OrderBoardView({
                       className="btn btn-success btn-sm"
                       data-action="resume-order"
                       disabled={isBusy}
-                      onClick={() => onResume(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, 'available');
+                        onResume(order.id);
+                      }}
                     >
                       <Play size={13} />
                       恢復至待承接
@@ -896,7 +1030,10 @@ export function OrderBoardView({
                       className="btn btn-ghost btn-sm"
                       data-action="restore-order"
                       disabled={isBusy}
-                      onClick={() => onRestore(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, 'available');
+                        onRestore(order.id);
+                      }}
                     >
                       <RotateCcw size={14} />
                       恢復至待承接
@@ -922,7 +1059,10 @@ export function OrderBoardView({
                       className="btn btn-ghost btn-sm"
                       data-action="pause-order"
                       disabled={isBusy}
-                      onClick={() => onPause(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, 'paused');
+                        onPause(order.id);
+                      }}
                     >
                       <Pause size={13} />
                       暫停
@@ -938,7 +1078,10 @@ export function OrderBoardView({
                       className="btn btn-ghost btn-sm"
                       data-action="cancel-order"
                       disabled={isBusy}
-                      onClick={() => onCancel(order.id)}
+                      onClick={() => {
+                        triggerFlyToTab(order, 'closed');
+                        onCancel(order.id);
+                      }}
                     >
                       <XCircle size={13} />
                       取消訂單
@@ -964,7 +1107,10 @@ export function OrderBoardView({
                     className="btn btn-danger btn-sm"
                     data-action="soft-delete-order"
                     disabled={isBusy}
-                    onClick={() => onSoftDeleteOrder(order.id)}
+                    onClick={() => {
+                      triggerFlyToTab(order, 'deleted');
+                      onSoftDeleteOrder(order.id);
+                    }}
                   >
                     <Trash2 size={13} />
                     刪除
@@ -1033,12 +1179,14 @@ export function OrderBoardView({
           }
           onClick={() => handleToggleSelectOrder(order)}
         >
-          {seriesWave && (
+          {seriesWave ? (
             <SeriesWaveCanvas
               tier={seriesWave.tier}
               waveCount={seriesWave.waveCount}
             />
-          )}
+          ) : order.isTimed ? (
+            <span className="compact-timed-red-glow" aria-hidden="true" />
+          ) : null}
           {isUnread && (
             <span className="order-new-badge" aria-label="未讀新訂單">
               <span className="new-char">N</span>
@@ -1500,27 +1648,59 @@ export function OrderBoardView({
             {sortBy === 'unit'
               ? unitGroups.map((group) => {
                   const isCollapsed = Boolean(collapsedUnits[group.unitKey]);
+                  const sortLabel =
+                    unitInnerSort === 'lv_desc' || unitInnerSort === 'lv_asc'
+                      ? 'LV'
+                      : 'DATE';
+                  const sortIsAsc =
+                    unitInnerSort === 'lv_asc' || unitInnerSort === 'date_asc';
+                  const sortTitle =
+                    unitInnerSort === 'lv_desc'
+                      ? '目前：LV 降序（點擊切換 LV 升序）'
+                      : unitInnerSort === 'lv_asc'
+                        ? '目前：LV 升序（點擊切換接案日期降序）'
+                        : unitInnerSort === 'date_desc'
+                          ? '目前：接案日期降序（點擊切換接案日期升序）'
+                          : '目前：接案日期升序（點擊切換 LV 降序）';
                   return (
                     <div
                       key={group.unitKey}
                       className="unit-order-group"
                       data-unit-group={group.unitName}
                     >
-                      <button
-                        type="button"
-                        className={`unit-group-header${isCollapsed ? ' collapsed' : ''}`}
-                        aria-expanded={!isCollapsed}
-                        onClick={() => handleToggleUnitGroup(group.unitKey, group.orders)}
-                      >
-                        <span className="unit-group-title-wrap">
-                          {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
-                          <span className="unit-group-name">{group.unitName}</span>
-                        </span>
-                        <span className="unit-group-meta">
-                          <span className="unit-group-sub">LV 低→高</span>
+                      <div className="unit-group-header-row">
+                        <button
+                          type="button"
+                          className={`unit-group-header${isCollapsed ? ' collapsed' : ''}`}
+                          aria-expanded={!isCollapsed}
+                          onClick={() => handleToggleUnitGroup(group.unitKey, group.orders)}
+                        >
+                          <span className="unit-group-chevron" aria-hidden="true">
+                            {isCollapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
+                          </span>
+                          <span className="unit-group-center-wrap">
+                            {group.unitLogoUrl && (
+                              <img
+                                src={group.unitLogoUrl}
+                                alt=""
+                                className="unit-group-logo"
+                              />
+                            )}
+                            <span className="unit-group-name">{group.unitName}</span>
+                          </span>
                           <span className="unit-group-count">{group.orders.length}</span>
-                        </span>
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          className="unit-inner-sort-btn"
+                          title={sortTitle}
+                          aria-label={sortTitle}
+                          onClick={cycleUnitInnerSort}
+                        >
+                          <span>{sortLabel}</span>
+                          {sortIsAsc ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                        </button>
+                      </div>
                       {!isCollapsed && (
                         <div className="unit-group-items" role="list">
                           {group.orders.map((order) => renderCompactOrderSlot(order))}
@@ -1680,6 +1860,32 @@ export function OrderBoardView({
               onUpdateOrderType={onUpdateOrderType}
               onDeleteOrderType={onDeleteOrderType}
             />
+          </div>
+        </div>
+      )}
+      {flyingCard && (
+        <div
+          key={flyingCard.id}
+          className={`flying-order-ghost flying-to-${flyingCard.targetTab}`}
+          style={
+            {
+              left: `${flyingCard.fromLeft}px`,
+              top: `${flyingCard.fromTop}px`,
+              width: `${flyingCard.fromWidth}px`,
+              height: `${flyingCard.fromHeight}px`,
+              '--fly-dx': `${flyingCard.dx}px`,
+              '--fly-dy': `${flyingCard.dy}px`,
+            } as React.CSSProperties
+          }
+          aria-hidden="true"
+        >
+          <div className="flying-order-ghost-code">{flyingCard.orderCode}</div>
+          <div className="flying-order-ghost-title">{flyingCard.title}</div>
+          <div
+            className="flying-order-ghost-lv"
+            style={{ color: getDifficultyColor(flyingCard.difficulty) }}
+          >
+            LV.{flyingCard.difficulty}
           </div>
         </div>
       )}

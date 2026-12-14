@@ -53,6 +53,7 @@ interface SeriesDetailModalProps {
     input: {
       title: string;
       description: string;
+      personaId?: string;
       completionBonusBase?: number;
       completionBonusScaled?: number;
     },
@@ -94,6 +95,7 @@ export function SeriesDetailModal({
   const [editingMeta, setEditingMeta] = useState(false);
   const [titleDraft, setTitleDraft] = useState(summary.series.title);
   const [descDraft, setDescDraft] = useState(summary.series.description);
+  const [personaIdDraft, setPersonaIdDraft] = useState(summary.series.personaId);
   const [bonusBaseDraft, setBonusBaseDraft] = useState(
     String(summary.series.completionBonusBase),
   );
@@ -121,6 +123,7 @@ export function SeriesDetailModal({
       await onUpdateSeries(summary.series.id, {
         title: titleDraft,
         description: descDraft,
+        personaId: personaIdDraft,
         completionBonusBase: Math.max(0, Math.floor(Number(bonusBaseDraft) || 0)),
         completionBonusScaled: Math.max(
           0,
@@ -190,6 +193,7 @@ export function SeriesDetailModal({
                 onClick={() => {
                   setTitleDraft(summary.series.title);
                   setDescDraft(summary.series.description);
+                  setPersonaIdDraft(summary.series.personaId);
                   setBonusBaseDraft(String(summary.series.completionBonusBase));
                   setBonusScaledDraft(String(summary.series.completionBonusScaled));
                   setEditingMeta((prev) => !prev);
@@ -218,17 +222,41 @@ export function SeriesDetailModal({
             onSubmit={handleSaveSeriesMeta}
           >
             <div className="form-grid" style={{ gap: 10 }}>
-              <div>
-                <label className="field-label" htmlFor="edit-series-title-input">
-                  系列名稱
-                </label>
-                <input
-                  id="edit-series-title-input"
-                  type="text"
-                  className="input-control"
-                  value={titleDraft}
-                  onChange={(e) => setTitleDraft(e.target.value)}
-                />
+              <div className="form-row-2">
+                <div>
+                  <label className="field-label" htmlFor="edit-series-title-input">
+                    系列名稱
+                  </label>
+                  <input
+                    id="edit-series-title-input"
+                    type="text"
+                    className="input-control"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="edit-series-persona-select">
+                    發起人（委託分身）
+                  </label>
+                  <select
+                    id="edit-series-persona-select"
+                    className="select-control"
+                    style={{ width: '100%' }}
+                    value={personaIdDraft}
+                    onChange={(e) => setPersonaIdDraft(e.target.value)}
+                  >
+                    {personas.map((p) => {
+                      const u = units.find((item) => item.id === p.unitId);
+                      return (
+                        <option key={p.id} value={p.id}>
+                          {p.name}（{u?.name ?? '未分類'}
+                          {p.title?.trim() ? ` · ${p.title.trim()}` : ''}）
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
               </div>
               <div>
                 <label className="field-label" htmlFor="edit-series-desc-input">

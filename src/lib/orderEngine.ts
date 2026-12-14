@@ -15,6 +15,7 @@ import type {
   SortDirection,
   SortField,
   Unit,
+  UnitInnerSortMode,
   UpdateOrderInput,
 } from '../types/domain';
 import {
@@ -1186,6 +1187,7 @@ export function compareUnitNamesZhuyin(a: string, b: string): number {
 export interface UnitOrderGroup {
   unitKey: string;
   unitName: string;
+  unitLogoUrl: string | null;
   orders: Order[];
 }
 
@@ -1194,6 +1196,7 @@ export function groupOrdersByUnit(
   personas: Persona[],
   units: Unit[],
   direction: SortDirection,
+  innerSort: UnitInnerSortMode = 'lv_asc',
 ): UnitOrderGroup[] {
   const personaById = new Map(personas.map((p) => [p.id, p]));
   const unitById = new Map(units.map((u) => [u.id, u]));
@@ -1204,10 +1207,11 @@ export function groupOrdersByUnit(
     const unit = persona ? unitById.get(persona.unitId) : undefined;
     const unitKey = unit ? unit.id : UNASSIGNED_UNIT_KEY;
     const unitName = unit ? unit.name : UNASSIGNED_UNIT_LABEL;
+    const unitLogoUrl = unit?.logoUrl ?? null;
 
     let group = buckets.get(unitKey);
     if (!group) {
-      group = { unitKey, unitName, orders: [] };
+      group = { unitKey, unitName, unitLogoUrl, orders: [] };
       buckets.set(unitKey, group);
     }
     group.orders.push(order);
@@ -1215,13 +1219,28 @@ export function groupOrdersByUnit(
 
   for (const group of buckets.values()) {
     group.orders.sort((a, b) => {
-      if (a.difficulty !== b.difficulty) {
-        return a.difficulty - b.difficulty;
+      if (innerSort === 'lv_asc' || innerSort === 'lv_desc') {
+        if (a.difficulty !== b.difficulty) {
+          return innerSort === 'lv_asc'
+            ? a.difficulty - b.difficulty
+            : b.difficulty - a.difficulty;
+        }
+        const timeDiff =
+          new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        if (timeDiff !== 0) {
+          return timeDiff;
+        }
+        return a.orderCode.localeCompare(b.orderCode);
       }
-      const timeDiff =
-        new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-      if (timeDiff !== 0) {
-        return timeDiff;
+
+      // date_desc / date_asc: sort by 接案日期 (acceptedAt, fallback to createdAt)
+      const aDateMs = new Date(a.acceptedAt ?? a.createdAt).getTime();
+      const bDateMs = new Date(b.acceptedAt ?? b.createdAt).getTime();
+      if (aDateMs !== bDateMs) {
+        return innerSort === 'date_desc' ? bDateMs - aDateMs : aDateMs - bDateMs;
+      }
+      if (a.difficulty !== b.difficulty) {
+        return b.difficulty - a.difficulty;
       }
       return a.orderCode.localeCompare(b.orderCode);
     });
