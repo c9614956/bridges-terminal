@@ -87,7 +87,6 @@ export function SettlementModal({
   const difficulty = clampDifficultyLevel(settlement.order.difficulty);
   const profile = getCelebrationProfile(difficulty);
 
-  const [displayAwarded, setDisplayAwarded] = useState(0);
   const [displayGrandTotal, setDisplayGrandTotal] = useState(
     settlement.previousTotalLikes,
   );
@@ -279,7 +278,6 @@ export function SettlementModal({
       const nextValue =
         t >= 1 ? awardedTotal : Math.floor(awardedTotal * eased);
 
-      setDisplayAwarded(nextValue);
       setDisplayGrandTotal(settlement.previousTotalLikes + nextValue);
 
       if (
@@ -339,7 +337,6 @@ export function SettlementModal({
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
     }
-    setDisplayAwarded(awardedTotal);
     setDisplayGrandTotal(settlement.newTotalLikes);
     setIsCounting(false);
     if (!finishedRef.current) {
@@ -477,15 +474,8 @@ export function SettlementModal({
           </div>
 
           <div className="settlement-breakdown">
-            <span style={{ color: 'var(--accent-cyan)', fontWeight: 700 }}>
-              本次 +{displayAwarded.toLocaleString()} 讚
-            </span>
-            <span>·</span>
             <span>結算前 {settlement.previousTotalLikes.toLocaleString()} 讚</span>
           </div>
-          {settlement.bonusSummary && (
-            <div className="settlement-bonus-note">{settlement.bonusSummary}</div>
-          )}
           {settlement.seriesBonusLikes > 0 && settlement.seriesBonusSummary && (
             <div className="settlement-bonus-note" style={{ color: 'var(--accent-cyan)', marginTop: 4 }}>
               🏆 {settlement.seriesBonusSummary}
