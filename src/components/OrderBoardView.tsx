@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -180,6 +180,16 @@ export function OrderBoardView({
   const [typeModalOpen, setTypeModalOpen] = useState(false);
   const [seriesListOpen, setSeriesListOpen] = useState(false);
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [closingOrderId, setClosingOrderId] = useState<string | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -302,17 +312,47 @@ export function OrderBoardView({
     [displayedOrders, selectedOrderId],
   );
 
+  const closingOrder = useMemo(
+    () =>
+      !selectedOrder && closingOrderId
+        ? (displayedOrders.find((order) => order.id === closingOrderId) ?? null)
+        : null,
+    [displayedOrders, selectedOrder, closingOrderId],
+  );
+
+  const desktopDetailOrder = selectedOrder ?? closingOrder;
+
   const activeMeta = BOARD_TAB_META[activeStatus];
   const visibleTabs: BoardTabStatus[] = showFutureOrders
     ? [...BOARD_TAB_ORDER, 'scheduled']
     : BOARD_TAB_ORDER;
 
+  function clearCloseTimer() {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }
+
+  function triggerCloseOrder(orderId: string) {
+    clearCloseTimer();
+    playOrderCollapseSound();
+    setClosingOrderId(orderId);
+    setSelectedOrderId(null);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setClosingOrderId(null);
+    }, 240);
+  }
+
   function handleToggleFutureOrders() {
     setShowFutureOrders((prev) => {
       const next = !prev;
       if (!next && activeStatus === 'scheduled') {
+        clearCloseTimer();
         setActiveStatus('available');
         setSelectedOrderId(null);
+        setClosingOrderId(null);
       }
       return next;
     });
@@ -325,13 +365,14 @@ export function OrderBoardView({
     ) {
       onMarkOrderRead(order.id);
     }
-    const isClosing = selectedOrderId === order.id;
-    if (isClosing) {
-      playOrderCollapseSound();
-    } else {
-      playOrderExpandSound();
+    if (selectedOrderId === order.id) {
+      triggerCloseOrder(order.id);
+      return;
     }
-    setSelectedOrderId(isClosing ? null : order.id);
+    clearCloseTimer();
+    setClosingOrderId(null);
+    playOrderExpandSound();
+    setSelectedOrderId(order.id);
   }
 
   function handleToggleUnitGroup(unitKey: string, groupOrders: Order[]) {
@@ -345,7 +386,9 @@ export function OrderBoardView({
       selectedOrderId &&
       groupOrders.some((o) => o.id === selectedOrderId)
     ) {
+      clearCloseTimer();
       setSelectedOrderId(null);
+      setClosingOrderId(null);
     }
   }
 
@@ -434,10 +477,7 @@ export function OrderBoardView({
         }
         onClick={
           inlineMobile
-            ? () => {
-                playOrderCollapseSound();
-                setSelectedOrderId(null);
-              }
+            ? () => triggerCloseOrder(order.id)
             : isUnread
               ? () => onMarkOrderRead(order.id)
               : undefined
@@ -824,6 +864,8 @@ export function OrderBoardView({
   function renderCompactOrderSlot(order: Order) {
     const orderType = typeById.get(order.orderTypeId);
     const isSelected = selectedOrder?.id === order.id;
+    const isClosingInline = closingOrder?.id === order.id;
+    const showInlineDetail = isSelected || isClosingInline;
     const isUnread =
       (order.status === 'available' && order.availableUnread) ||
       (order.status === 'accepted' && order.acceptedUnread);
@@ -835,7 +877,7 @@ export function OrderBoardView({
         <button
           type="button"
           className={`order-compact-row status-${order.status}${closedBandClass}${
-            isSelected ? ' selected' : ''
+            showInlineDetail ? ' selected' : ''
           }${isUnread ? ' unread-order' : ''}`}
           data-order-code={order.orderCode}
           aria-expanded={isSelected}
@@ -884,9 +926,16 @@ export function OrderBoardView({
           </span>
         </button>
 
-        {isSelected && (
+        {showInlineDetail && (
           <div className="order-inline-detail">
-            {renderFullOrderCard(order, true)}
+            <div
+              key={`${order.id}-${isClosingInline ? 'closing' : 'opening'}`}
+              className={`order-detail-curtain ${
+                isClosingInline ? 'is-closing' : 'is-opening'
+              }`}
+            >
+              {renderFullOrderCard(order, true)}
+            </div>
           </div>
         )}
       </div>
@@ -1252,7 +1301,16 @@ export function OrderBoardView({
           </div>
 
           <div className="order-desktop-detail-pane">
-            {selectedOrder && renderFullOrderCard(selectedOrder, false)}
+            {desktopDetailOrder && (
+              <div
+                key={`${desktopDetailOrder.id}-${closingOrder ? 'closing' : 'opening'}`}
+                className={`order-detail-curtain ${
+                  closingOrder ? 'is-closing' : 'is-opening'
+                }`}
+              >
+                {renderFullOrderCard(desktopDetailOrder, false)}
+              </div>
+            )}
           </div>
         </div>
       )}

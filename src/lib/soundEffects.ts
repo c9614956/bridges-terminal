@@ -192,10 +192,56 @@ function scheduleTone(
   osc.stop(endTime + 0.02);
 }
 
+const uiAudioBuffers = new Map<string, AudioBuffer>();
+const uiBufferLoading = new Set<string>();
+
+function preloadUiBuffer(fileName: string): void {
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') return;
+  if (uiAudioBuffers.has(fileName) || uiBufferLoading.has(fileName)) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  uiBufferLoading.add(fileName);
+  void fetch(getSoundUrl(fileName))
+    .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error('not ok'))))
+    .then((buf) => ctx.decodeAudioData(buf))
+    .then((decoded) => {
+      uiAudioBuffers.set(fileName, decoded);
+    })
+    .catch(() => {
+      // Fallback to HTMLAudioElement on playback
+    })
+    .finally(() => {
+      uiBufferLoading.delete(fileName);
+    });
+}
+
+function playInstantUiSound(fileName: string, volume: number): void {
+  if (isSoundMuted()) return;
+  const ctx = getAudioContext();
+  const cached = uiAudioBuffers.get(fileName);
+  if (ctx && cached) {
+    try {
+      const src = ctx.createBufferSource();
+      const gain = ctx.createGain();
+      src.buffer = cached;
+      gain.gain.value = Math.max(0, Math.min(1, volume));
+      src.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(0);
+      return;
+    } catch {
+      // Fallback below
+    }
+  }
+  preloadUiBuffer(fileName);
+  playAudioFile(fileName, volume, false, false);
+}
+
 function playAudioFile(
   fileName: string,
   volume: number,
   trackAsCelebration = false,
+  loop = false,
 ): HTMLAudioElement | null {
   if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
   if (isSoundMuted()) return null;
@@ -203,12 +249,15 @@ function playAudioFile(
   try {
     const audio = new Audio(getSoundUrl(fileName));
     audio.volume = Math.max(0, Math.min(1, volume));
+    audio.loop = loop;
     if (trackAsCelebration) {
       activeCelebrationAudios.add(audio);
       const cleanup = () => {
         activeCelebrationAudios.delete(audio);
       };
-      audio.addEventListener('ended', cleanup, { once: true });
+      if (!loop) {
+        audio.addEventListener('ended', cleanup, { once: true });
+      }
       audio.addEventListener('error', cleanup, { once: true });
     }
     const playPromise = audio.play();
@@ -232,6 +281,7 @@ export function stopCelebrationSounds(): void {
   activeCelebrationTimers.clear();
   for (const audio of activeCelebrationAudios) {
     try {
+      audio.loop = false;
       audio.pause();
       audio.currentTime = 0;
     } catch {
@@ -253,7 +303,7 @@ export function stopPreviewSound(): void {
 }
 
 /**
- * Play a single catalog sound in the Settings Sound Lab (respects mute? No, user explicitly clicks audition; still skips if muted only if desired — we allow auditioning directly unless muted).
+ * Play a single catalog sound in the Settings Sound Lab.
  */
 export function playSoundById(soundId: SoundAssetId): void {
   const item = SOUND_CATALOG.find((s) => s.id === soundId);
@@ -280,17 +330,19 @@ export function playSoundById(soundId: SoundAssetId): void {
 }
 
 /**
- * Death Stranding holographic sci-fi ascending sound when expanding an order.
+ * Death Stranding holographic sci-fi ascending sound when expanding an order (0ms preloaded buffer).
  */
 export function playOrderExpandSound(): void {
-  playAudioFile('ui_expand.mp3', 0.72);
+  playInstantUiSound('ui_expand.mp3', 0.78);
+  preloadUiBuffer('ui_collapse.mp3');
 }
 
 /**
- * Death Stranding holographic sci-fi descending sound when collapsing an order.
+ * Death Stranding holographic sci-fi descending sound when collapsing an order (0ms preloaded buffer).
  */
 export function playOrderCollapseSound(): void {
-  playAudioFile('ui_collapse.mp3', 0.68);
+  playInstantUiSound('ui_collapse.mp3', 0.74);
+  preloadUiBuffer('ui_expand.mp3');
 }
 
 /**
@@ -301,24 +353,24 @@ export function playAcceptSound(): void {
 }
 
 /**
- * 2-bar game mission-clear fanfare + LV.3..LV.10 progressive crowd celebration layer.
+ * 2-bar game mission-clear fanfare + LV.3..LV.10 progressive crowd celebration layer (loops until modal closes).
  * LV.1 and LV.2 play ONLY the 2-bar music with no extra cheer layer.
  */
 export function playCompleteFanfare(difficulty = 1): void {
   stopCelebrationSounds();
   const lv = clampDifficultyLevel(difficulty);
 
-  // Subtle volume scaling on the base 2-bar fanfare so LV.1-2 feel lighter and LV.8-10 grander
-  const musicVol = 0.66 + ((lv - 1) / 9) * 0.24;
-  playAudioFile('order_complete_2bar.mp3', musicVol, true);
+  // Music sits softly below the crowd applause/chatter celebration layers
+  const musicVol = 0.48 + ((lv - 1) / 9) * 0.14;
+  playAudioFile('order_complete_2bar.mp3', musicVol, true, false);
 
   if (lv >= 3) {
     const cheerFile = `cheer_lv${String(lv).padStart(2, '0')}.mp3`;
-    const cheerVol = 0.55 + ((lv - 3) / 7) * 0.37;
+    const cheerVol = 0.84 + ((lv - 3) / 7) * 0.16;
     const timerId = window.setTimeout(() => {
       activeCelebrationTimers.delete(timerId);
-      playAudioFile(cheerFile, cheerVol, true);
-    }, 180);
+      playAudioFile(cheerFile, cheerVol, true, true);
+    }, 120);
     activeCelebrationTimers.add(timerId);
   }
 }

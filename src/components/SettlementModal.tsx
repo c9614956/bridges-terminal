@@ -294,18 +294,6 @@ export function SettlementModal({
       if (t < 1) {
         rafRef.current = window.requestAnimationFrame(step);
       } else {
-        if (likeTimerRef.current !== null) {
-          window.clearInterval(likeTimerRef.current);
-          likeTimerRef.current = null;
-        }
-        if (heartTimerRef.current !== null) {
-          window.clearInterval(heartTimerRef.current);
-          heartTimerRef.current = null;
-        }
-        if (confettiTimerRef.current !== null && difficulty < 9) {
-          window.clearInterval(confettiTimerRef.current);
-          confettiTimerRef.current = null;
-        }
         setIsCounting(false);
         if (!finishedRef.current) {
           finishedRef.current = true;
@@ -350,18 +338,6 @@ export function SettlementModal({
     if (rafRef.current !== null) {
       window.cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
-    }
-    if (likeTimerRef.current !== null) {
-      window.clearInterval(likeTimerRef.current);
-      likeTimerRef.current = null;
-    }
-    if (heartTimerRef.current !== null) {
-      window.clearInterval(heartTimerRef.current);
-      heartTimerRef.current = null;
-    }
-    if (confettiTimerRef.current !== null && difficulty < 9) {
-      window.clearInterval(confettiTimerRef.current);
-      confettiTimerRef.current = null;
     }
     setDisplayAwarded(awardedTotal);
     setDisplayGrandTotal(settlement.newTotalLikes);

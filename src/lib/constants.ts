@@ -41,31 +41,31 @@ export const DIFFICULTY_LEVELS: DifficultyLevelOption[] = [
 ];
 
 export const DIFFICULTY_LEVEL_COLORS: Record<number, string> = {
-  1: '#7dd3fc', // 淺藍
-  2: '#2dd4bf', // 藍綠
-  3: '#4ade80', // 鮮綠
-  4: '#a3e635', // 黃綠
-  5: '#eab308', // 金黃
-  6: '#f59e0b', // 橘黃
-  7: '#f97316', // 亮橘
-  8: '#ef4444', // 烈紅
-  9: '#e11d74', // 紅紫
-  10: '#a855f7', // 紫色
+  1: '#85b8d4', // 淺灰藍
+  2: '#5cb5ab', // 霧藍綠
+  3: '#68b88c', // 柔和綠
+  4: '#a0bd68', // 橄欖黃綠
+  5: '#d1b254', // 霧金黃
+  6: '#d49a4e', // 琥珀橘黃
+  7: '#cf7d4e', // 陶橘
+  8: '#c96262', // 霧紅
+  9: '#be5b84', // 莓紅紫
+  10: '#9c78c8', // 霧紫
 };
 
 export function getDifficultyColor(level: number): string {
-  return DIFFICULTY_LEVEL_COLORS[level] ?? '#eaf1f8';
+  return DIFFICULTY_LEVEL_COLORS[level] ?? '#e4ebf2';
 }
 
 export const ORDER_TYPE_COLOR_PRESETS: string[] = [
-  '#38d9f5', // Bridges Cyan
-  '#f0a531', // Delivery Amber
-  '#34d399', // Chiral Emerald
-  '#60a5fa', // Steel Blue
-  '#fb7185', // Alert Coral
-  '#eab308', // Signal Ochre
-  '#2dd4bf', // Terminal Teal
-  '#f97316', // Cargo Orange
+  '#5eb8cc', // Ice Steel Cyan
+  '#d49b4b', // Tactical Amber
+  '#4ea885', // Sage Emerald
+  '#6c96c7', // Slate Blue
+  '#cf6a6a', // Muted Coral
+  '#c9ad55', // Ochre Gold
+  '#56a8a0', // Muted Teal
+  '#cc8252', // Copper Orange
 ];
 
 export interface StatusMetaInfo {
