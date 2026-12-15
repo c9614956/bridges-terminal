@@ -411,10 +411,10 @@ export function SeriesDetailModal({
             const prevStep = idx > 0 ? summary.orders[idx - 1] : null;
             const nextStep =
               idx < summary.orders.length - 1 ? summary.orders[idx + 1] : null;
-            const canMoveUp =
-              order.status === 'scheduled' && prevStep?.status === 'scheduled';
-            const canMoveDown =
-              order.status === 'scheduled' && nextStep?.status === 'scheduled';
+            const isMovable = (o: Order | null) =>
+              o !== null && (o.status === 'scheduled' || o.status === 'available');
+            const canMoveUp = isMovable(order) && isMovable(prevStep);
+            const canMoveDown = isMovable(order) && isMovable(nextStep);
             const canDelete =
               order.status === 'scheduled' && summary.totalCount > 1;
             const isEditable =

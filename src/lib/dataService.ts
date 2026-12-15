@@ -19,6 +19,7 @@ import type {
   UpdateOrderInput,
   UpdateRecurringRuleInput,
 } from '../types/domain';
+import { CLOSED_STATUSES } from './constants';
 import {
   acceptOrder as acceptOrderRule,
   cancelOrder as cancelOrderRule,
@@ -1225,11 +1226,48 @@ export class LocalDataService implements TerminalDataService {
     orderedOrderIds: string[],
   ): Promise<Order[]> {
     const snapshot = readLocalSnapshot();
+    const nowMs = Date.now();
     const positionMap = new Map(orderedOrderIds.map((id, idx) => [id, idx + 1]));
+    const orderById = new Map(snapshot.orders.map((o) => [o.id, o]));
+
+    const demoteToScheduledIds = new Set<string>();
+    for (let idx = 0; idx < orderedOrderIds.length; idx++) {
+      const order = orderById.get(orderedOrderIds[idx]);
+      if (!order || order.seriesId !== seriesId || order.status !== 'available') {
+        continue;
+      }
+      if (idx > 0) {
+        const prev = orderById.get(orderedOrderIds[idx - 1]);
+        const prevSatisfied =
+          prev &&
+          (prev.status === 'completed' ||
+            (CLOSED_STATUSES.includes(prev.status) &&
+              prev.releaseNextOnFailOrExpire));
+        if (!prevSatisfied) {
+          demoteToScheduledIds.add(order.id);
+        }
+      }
+    }
+
     const updatedOrders = snapshot.orders.map((o) => {
       if (o.seriesId !== seriesId) return o;
       const nextPos = positionMap.get(o.id);
-      return nextPos !== undefined ? { ...o, seriesPosition: nextPos } : o;
+      if (nextPos === undefined) return o;
+      if (demoteToScheduledIds.has(o.id)) {
+        const keepFutureRelease =
+          o.releaseAt && new Date(o.releaseAt).getTime() > nowMs
+            ? o.releaseAt
+            : null;
+        return {
+          ...o,
+          seriesPosition: nextPos,
+          status: 'scheduled' as const,
+          releaseAt: keepFutureRelease,
+          availableUnread: false,
+          acceptedUnread: false,
+        };
+      }
+      return { ...o, seriesPosition: nextPos };
     });
     const reconciled = reconcileOverdueOrders(updatedOrders, new Date());
     writeLocalSnapshot({ ...snapshot, orders: reconciled.orders });
@@ -3042,14 +3080,62 @@ export class SupabaseDataService implements TerminalDataService {
     orderedOrderIds: string[],
   ): Promise<Order[]> {
     const client = this.getClient();
+    const nowMs = Date.now();
+    const { data: existingRows, error: fetchErr } = await client
+      .from('orders')
+      .select('*')
+      .eq('series_id', seriesId);
+    if (fetchErr) throw translatePgError(fetchErr, '讀取系列步驟失敗');
+
+    const orderById = new Map(
+      ((existingRows as DbOrderRow[] | null) ?? [])
+        .map(mapOrder)
+        .map((o) => [o.id, o]),
+    );
+
+    const demoteToScheduledIds = new Set<string>();
+    for (let idx = 0; idx < orderedOrderIds.length; idx++) {
+      const order = orderById.get(orderedOrderIds[idx]);
+      if (!order || order.status !== 'available') continue;
+      if (idx > 0) {
+        const prev = orderById.get(orderedOrderIds[idx - 1]);
+        const prevSatisfied =
+          prev &&
+          (prev.status === 'completed' ||
+            (CLOSED_STATUSES.includes(prev.status) &&
+              prev.releaseNextOnFailOrExpire));
+        if (!prevSatisfied) {
+          demoteToScheduledIds.add(order.id);
+        }
+      }
+    }
+
     await Promise.all(
-      orderedOrderIds.map((id, idx) =>
-        client
+      orderedOrderIds.map((id, idx) => {
+        const existing = orderById.get(id);
+        if (demoteToScheduledIds.has(id) && existing) {
+          const keepFutureRelease =
+            existing.releaseAt && new Date(existing.releaseAt).getTime() > nowMs
+              ? existing.releaseAt
+              : null;
+          return client
+            .from('orders')
+            .update({
+              series_position: idx + 1,
+              status: 'scheduled',
+              release_at: keepFutureRelease,
+              available_unread: false,
+              accepted_unread: false,
+            })
+            .eq('id', id)
+            .eq('series_id', seriesId);
+        }
+        return client
           .from('orders')
           .update({ series_position: idx + 1 })
           .eq('id', id)
-          .eq('series_id', seriesId),
-      ),
+          .eq('series_id', seriesId);
+      }),
     );
     const reconciled = await this.reconcileAndPersistAll(new Date());
     return reconciled.orders
