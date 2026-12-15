@@ -338,17 +338,19 @@ export function LikesLedgerView({
             <div className="settlement-overall-metrics-3">
               <div className="metric-box settlement-metric-compact">
                 <div className="metric-box-label">總獲得讚數</div>
-                <div className="metric-box-value amber" id="ledger-total-likes">
-                  👍 {totals.total.toLocaleString()}
-                </div>
-                <div className="settlement-likes-sub mono">
-                  <span style={{ color: 'var(--accent-cyan)' }}>
-                    基本 {totals.base.toLocaleString()}
-                  </span>
-                  <span> · </span>
-                  <span style={{ color: 'var(--accent-emerald)' }}>
-                    額外 +{totals.bonus.toLocaleString()}
-                  </span>
+                <div className="settlement-metric-right">
+                  <div className="metric-box-value amber" id="ledger-total-likes">
+                    👍 {totals.total.toLocaleString()}
+                  </div>
+                  <div className="settlement-likes-sub mono">
+                    <span style={{ color: 'var(--accent-cyan)' }}>
+                      基本 {totals.base.toLocaleString()}
+                    </span>
+                    <span> · </span>
+                    <span style={{ color: 'var(--accent-emerald)' }}>
+                      額外 +{totals.bonus.toLocaleString()}
+                    </span>
+                  </div>
                 </div>
               </div>
               <div className="metric-box settlement-metric-compact">

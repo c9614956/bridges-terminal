@@ -4060,25 +4060,36 @@ button {
 }
 
 .settlement-metric-compact {
-  padding: 10px 12px;
+  padding: 10px 14px;
   display: flex;
-  flex-direction: column;
-  justify-content: center;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 
 .settlement-metric-compact .metric-box-label {
-  font-size: 11px;
-  margin-bottom: 3px;
+  font-size: 12px;
+  margin-bottom: 0;
+  white-space: nowrap;
 }
 
 .settlement-metric-compact .metric-box-value {
   font-size: 20px;
   line-height: 1.15;
+  text-align: right;
+}
+
+.settlement-metric-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
 }
 
 .settlement-likes-sub {
-  font-size: 11px;
-  margin-top: 4px;
+  font-size: 10.5px;
+  margin-top: 0;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -4101,17 +4112,25 @@ button {
 }
 
 .settlement-metric-mini {
-  padding: 7px 10px;
+  padding: 7px 11px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .settlement-metric-mini .metric-box-label {
-  font-size: 10.5px;
-  margin-bottom: 2px;
+  font-size: 11px;
+  margin-bottom: 0;
+  white-space: nowrap;
 }
 
 .settlement-metric-mini .metric-box-value {
   font-size: 16px;
   line-height: 1.15;
+  text-align: right;
+  white-space: nowrap;
 }
 
 .settlement-lv-value {
