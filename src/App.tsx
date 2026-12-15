@@ -1536,6 +1536,7 @@ export function App() {
                 series={snapshot.series}
                 recurringRules={snapshot.recurringRules}
                 attachments={snapshot.attachments}
+                ledger={activeLedger}
                 busyOrderId={busyOrderId}
                 isEmptyWorkspace={isEmptyWorkspace}
                 onBootstrapStarter={() => handleBootstrapStarterSetup(false)}

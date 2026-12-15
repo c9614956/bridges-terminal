@@ -4,10 +4,11 @@ import type { BoardTabStatus } from '../types/domain';
 type RgbTuple = [number, number, number];
 
 const TAB_AURORA_COLORS: Record<BoardTabStatus, RgbTuple> = {
-  available: [94, 184, 204], // 藍色（待承接）
-  accepted: [217, 149, 67], // 橘色（已承接）
-  completed: [78, 168, 133], // 綠色（已結案）
-  closed: [139, 156, 176], // 灰色（失敗／取消／過期）
+  available: [78, 168, 133], // 綠色（待承接）
+  accepted: [94, 184, 204], // 藍色（已承接）
+  settlement: [224, 154, 62], // 橘黃色（結算）
+  completed: [195, 208, 222], // 白灰色（已結案）
+  closed: [214, 92, 92], // 紅色（失敗／取消／過期）
   paused: [212, 155, 75], // 琥珀橘（已暫停）
   scheduled: [108, 150, 199], // 霧藍（未來訂單）
   deleted: [207, 106, 106], // 霧紅（已刪除）

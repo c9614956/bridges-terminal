@@ -20,6 +20,7 @@ export type ActiveBoardStatus =
 export type BoardTabStatus =
   | 'available'
   | 'accepted'
+  | 'settlement'
   | 'completed'
   | 'closed'
   | 'paused'

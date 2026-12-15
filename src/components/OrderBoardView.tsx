@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type {
   BoardTabStatus,
+  LikesLedgerEntry,
   Order,
   OrderAttachment,
   OrderSeries,
@@ -67,6 +68,7 @@ import {
 import { AuroraBackdrop } from './AuroraBackdrop';
 import { CircuitBackdrop } from './CircuitBackdrop';
 import { HoverImageTrigger } from './ImageZoomPreview';
+import { LikesLedgerView } from './LikesLedgerView';
 import { OrderFireflyCanvas } from './OrderFireflyCanvas';
 import { OrderTypeManager } from './OrderTypeManager';
 import { PersonaAvatar } from './PersonaAvatar';
@@ -169,6 +171,7 @@ interface OrderBoardViewProps {
   series?: OrderSeries[];
   recurringRules?: RecurringRule[];
   attachments?: OrderAttachment[];
+  ledger?: LikesLedgerEntry[];
   busyOrderId: string | null;
   isEmptyWorkspace?: boolean;
   onBootstrapStarter?: () => Promise<void>;
@@ -211,6 +214,7 @@ export function OrderBoardView({
   series = [],
   recurringRules = [],
   attachments = [],
+  ledger = [],
   busyOrderId,
   isEmptyWorkspace = false,
   onBootstrapStarter,
@@ -417,6 +421,7 @@ export function OrderBoardView({
     const counts: Record<BoardTabStatus, number> = {
       available: 0,
       accepted: 0,
+      settlement: 0,
       completed: 0,
       closed: 0,
       paused: 0,
@@ -1417,6 +1422,7 @@ export function OrderBoardView({
             statusKey === 'paused'
               ? tabCounts.paused + pausedRecurringRules.length
               : tabCounts[statusKey];
+          const pushRight = !isAdmin && statusKey === 'completed';
           return (
             <button
               key={statusKey}
@@ -1426,7 +1432,9 @@ export function OrderBoardView({
               aria-selected={activeStatus === statusKey}
               className={`status-tab status-tab-${statusKey} ${
                 activeStatus === statusKey ? 'active' : ''
-              }${statusKey === 'deleted' ? ' status-tab-trash' : ''}`}
+              }${statusKey === 'deleted' ? ' status-tab-trash' : ''}${
+                pushRight ? ' status-tab-push-right' : ''
+              }`}
               onClick={() => {
                 setActiveStatus(statusKey);
                 setSelectedOrderId(null);
@@ -1434,7 +1442,9 @@ export function OrderBoardView({
             >
               {statusKey === 'deleted' && <Trash2 size={14} />}
               <span>{meta.label}</span>
-              <span className="tab-count">{tabCount}</span>
+              {statusKey !== 'settlement' && (
+                <span className="tab-count">{tabCount}</span>
+              )}
               {statusKey === 'available' && unreadAvailableCount > 0 && (
                 <span
                   id="tab-available-unread-badge"
@@ -1467,8 +1477,18 @@ export function OrderBoardView({
         })}
       </div>
 
-      {/* Filter & Sort Toolbar (Borderless, Left-aligned with Center Divider) */}
-      <div className="toolbar toolbar-minimal">
+      {activeStatus === 'settlement' ? (
+        <LikesLedgerView
+          embedded
+          personas={personas}
+          units={units}
+          orders={orders}
+          ledger={ledger}
+        />
+      ) : (
+        <>
+          {/* Filter & Sort Toolbar (Borderless, Left-aligned with Center Divider) */}
+          <div className="toolbar toolbar-minimal">
         <div className="toolbar-group">
           {isAdmin && (
             <div className="toolbar-search-wrap">
@@ -1803,6 +1823,8 @@ export function OrderBoardView({
             )}
           </div>
         </div>
+      )}
+        </>
       )}
 
       {seriesListOpen && (

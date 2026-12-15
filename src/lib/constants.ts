@@ -171,12 +171,21 @@ export const DELETED_TAB_META = {
   endTimeLabel: '刪除時間',
 };
 
+export const SETTLEMENT_TAB_META = {
+  status: 'settlement' as BoardTabStatus,
+  label: '結算',
+  hudCode: 'SETTLEMENT',
+  description: '累計、當日、本週與本月的結算成果、難度分布與讚數來源帳本',
+  endTimeLabel: '結算時間',
+};
+
 export const BOARD_TAB_META: Record<
   BoardTabStatus,
   Omit<StatusMetaInfo, 'status'> & { status: BoardTabStatus }
 > = {
   available: { ...STATUS_META.available, status: 'available' },
   accepted: { ...STATUS_META.accepted, status: 'accepted' },
+  settlement: SETTLEMENT_TAB_META,
   completed: { ...STATUS_META.completed, status: 'completed' },
   closed: CLOSED_TAB_META,
   paused: { ...STATUS_META.paused, status: 'paused' },
@@ -194,6 +203,7 @@ export const CLOSED_STATUSES: OrderStatus[] = ['failed', 'cancelled', 'expired']
 export const PORTER_TAB_ORDER: BoardTabStatus[] = [
   'available',
   'accepted',
+  'settlement',
   'completed',
   'closed',
 ];

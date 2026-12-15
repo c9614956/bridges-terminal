@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import {
-  Award,
   ClipboardList,
   Settings,
   SlidersHorizontal,
@@ -106,12 +105,6 @@ export function SidebarNav({
           icon: ClipboardList,
           badge: activeAcceptedCount,
           unreadBadge: unreadBoardCount,
-        },
-        {
-          id: 'ledger',
-          domId: 'nav-ledger',
-          label: '讚數帳本',
-          icon: Award,
         },
         {
           id: 'settings',
@@ -323,14 +316,6 @@ export function SidebarNav({
                   {unreadBoardCount}
                 </span>
               )}
-            </button>
-            <button
-              type="button"
-              className={`mobile-tab ${activeView === 'ledger' ? 'active' : ''}`}
-              onClick={() => onSelectView('ledger')}
-            >
-              <Award size={19} />
-              <span>讚數</span>
             </button>
             <button
               type="button"
