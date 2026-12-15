@@ -3440,7 +3440,7 @@ button {
   bottom: 0;
   height: 220px;
   pointer-events: none;
-  z-index: 0;
+  z-index: -1;
   overflow: hidden;
 }
 
@@ -3858,7 +3858,7 @@ button {
   width: 48vw;
   max-width: 780px;
   pointer-events: none;
-  z-index: 0;
+  z-index: -1;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(
     90deg,
