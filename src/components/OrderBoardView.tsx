@@ -60,6 +60,7 @@ import { formatRecurrenceSummary } from '../lib/recurringEngine';
 import {
   formatCountdownHint,
   formatTaiwanDateTime,
+  getTaiwanDateString,
 } from '../lib/taiwanTime';
 import {
   playOrderCollapseSound,
@@ -447,6 +448,32 @@ export function OrderBoardView({
     }
     return counts;
   }, [orders]);
+
+  const settlementDwmCounts = useMemo(() => {
+    const todayYmd = getTaiwanDateString(new Date(nowMs));
+    const [y, m, d] = todayYmd.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+    const offsetFromMonday = dow === 0 ? -6 : 1 - dow;
+    const mondayDt = new Date(Date.UTC(y, m - 1, d + offsetFromMonday));
+    const sundayDt = new Date(Date.UTC(y, m - 1, d + offsetFromMonday + 6));
+    const fmt = (dt: Date) =>
+      `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+    const weekMonday = fmt(mondayDt);
+    const weekSunday = fmt(sundayDt);
+    const monthPrefix = todayYmd.slice(0, 7);
+
+    let day = 0;
+    let week = 0;
+    let month = 0;
+    for (const order of orders) {
+      if (order.deletedAt || order.status !== 'completed') continue;
+      const ymd = getTaiwanDateString(new Date(order.endedAt ?? order.createdAt));
+      if (ymd === todayYmd) day += 1;
+      if (ymd >= weekMonday && ymd <= weekSunday) week += 1;
+      if (ymd.startsWith(monthPrefix)) month += 1;
+    }
+    return { day, week, month };
+  }, [orders, nowMs]);
 
   const unreadAvailableCount = useMemo(
     () =>
@@ -1442,7 +1469,25 @@ export function OrderBoardView({
             >
               {statusKey === 'deleted' && <Trash2 size={14} />}
               <span>{meta.label}</span>
-              {statusKey !== 'settlement' && (
+              {statusKey === 'settlement' ? (
+                <span
+                  className="settlement-tab-dwm mono"
+                  aria-label={`今日 ${settlementDwmCounts.day} 單、本週 ${settlementDwmCounts.week} 單、本月 ${settlementDwmCounts.month} 單`}
+                >
+                  <span className="dwm-item" title={`今日完成 ${settlementDwmCounts.day} 單`}>
+                    <span className="dwm-label">D</span>
+                    <span className="dwm-val">{settlementDwmCounts.day}</span>
+                  </span>
+                  <span className="dwm-item" title={`本週完成 ${settlementDwmCounts.week} 單`}>
+                    <span className="dwm-label">W</span>
+                    <span className="dwm-val">{settlementDwmCounts.week}</span>
+                  </span>
+                  <span className="dwm-item" title={`本月完成 ${settlementDwmCounts.month} 單`}>
+                    <span className="dwm-label">M</span>
+                    <span className="dwm-val">{settlementDwmCounts.month}</span>
+                  </span>
+                </span>
+              ) : (
                 <span className="tab-count">{tabCount}</span>
               )}
               {statusKey === 'available' && unreadAvailableCount > 0 && (

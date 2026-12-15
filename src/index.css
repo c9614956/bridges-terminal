@@ -3941,7 +3941,7 @@ button {
 }
 
 /* ==========================================================================
-   Porter Right-Aligned Archive Tabs & Settlement Dashboard + LV Bar Chart
+   Porter Right-Aligned Archive Tabs & Compact Single-Screen Settlement
    ========================================================================== */
 
 .status-tab-push-right {
@@ -3954,45 +3954,93 @@ button {
   }
 }
 
+.settlement-tab-dwm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.status-tab-settlement.active .settlement-tab-dwm {
+  background-color: rgba(224, 154, 62, 0.22);
+}
+
+.dwm-item {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+  min-width: 14px;
+}
+
+.dwm-label {
+  font-size: 8.5px;
+  font-weight: 700;
+  opacity: 0.72;
+  letter-spacing: 0.02em;
+  margin-bottom: 1px;
+}
+
+.dwm-val {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.status-tab-settlement.active .dwm-val {
+  color: #f4be72;
+}
+
 .settlement-dashboard {
-  margin-top: 6px;
+  margin-top: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settlement-above-fold {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .settlement-section-card {
   background-color: rgba(16, 23, 33, 0.88);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-lg);
-  padding: 16px 18px;
+  padding: 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
 }
 
 .settlement-overall-card {
-  border-color: rgba(224, 154, 62, 0.32);
+  border-color: rgba(224, 154, 62, 0.34);
 }
 
 .settlement-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .settlement-section-title {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 15px;
+  gap: 6px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--text-primary);
 }
 
 .settlement-period-tag {
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--text-muted);
-  padding: 2px 9px;
+  padding: 1px 8px;
   border-radius: 999px;
   background-color: rgba(255, 255, 255, 0.04);
   border: 1px solid var(--border-subtle);
@@ -4000,21 +4048,70 @@ button {
 
 .settlement-split-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(260px, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.25fr) minmax(240px, 1fr);
+  gap: 10px;
   align-items: stretch;
 }
 
-.settlement-overall-metrics {
+.settlement-overall-metrics-3 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settlement-metric-compact {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.settlement-metric-compact .metric-box-label {
+  font-size: 11px;
+  margin-bottom: 3px;
+}
+
+.settlement-metric-compact .metric-box-value {
+  font-size: 20px;
+  line-height: 1.15;
+}
+
+.settlement-likes-sub {
+  font-size: 11px;
+  margin-top: 4px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.settlement-2x2-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
 
-.settlement-period-metrics {
+.settlement-quad-card {
+  padding: 10px 12px;
+  gap: 8px;
+}
+
+.settlement-quad-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
+  gap: 8px;
+}
+
+.settlement-metric-mini {
+  padding: 7px 10px;
+}
+
+.settlement-metric-mini .metric-box-label {
+  font-size: 10.5px;
+  margin-bottom: 2px;
+}
+
+.settlement-metric-mini .metric-box-value {
+  font-size: 16px;
+  line-height: 1.15;
 }
 
 .settlement-lv-value {
@@ -4025,11 +4122,15 @@ button {
   background-color: rgba(11, 16, 24, 0.72);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
-  padding: 12px 14px 10px;
+  padding: 8px 10px 7px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  min-height: 148px;
+  gap: 5px;
+  min-height: 98px;
+}
+
+.lv-chart-panel.is-compact {
+  min-height: 92px;
 }
 
 .lv-chart-header {
@@ -4040,13 +4141,13 @@ button {
 }
 
 .lv-chart-title {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--text-secondary);
 }
 
 .lv-chart-total {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-muted);
 }
 
@@ -4054,33 +4155,33 @@ button {
   flex: 1;
   display: grid;
   grid-template-columns: repeat(10, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
   align-items: end;
-  min-height: 104px;
-  padding-top: 4px;
+  min-height: 68px;
+  padding-top: 2px;
 }
 
 .lv-bar-col {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   height: 100%;
 }
 
 .lv-bar-pct {
-  font-size: 10px;
+  font-size: 9.5px;
   color: var(--text-muted);
-  min-height: 13px;
-  line-height: 13px;
+  min-height: 11px;
+  line-height: 11px;
 }
 
 .lv-bar-track {
   flex: 1;
   width: 100%;
-  max-width: 18px;
-  min-height: 64px;
-  border-radius: 4px 4px 2px 2px;
+  max-width: 16px;
+  min-height: 44px;
+  border-radius: 3px 3px 2px 2px;
   background-color: rgba(255, 255, 255, 0.045);
   display: flex;
   align-items: flex-end;
@@ -4089,24 +4190,26 @@ button {
 
 .lv-bar-fill {
   width: 100%;
-  border-radius: 4px 4px 2px 2px;
+  border-radius: 3px 3px 2px 2px;
   transition: height 0.45s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .lv-bar-label {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   line-height: 1;
 }
 
 @media (max-width: 960px) {
-  .settlement-split-grid {
+  .settlement-split-grid,
+  .settlement-2x2-grid {
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 560px) {
-  .settlement-period-metrics {
+  .settlement-overall-metrics-3,
+  .settlement-quad-metrics {
     grid-template-columns: 1fr;
   }
 }

@@ -1,5 +1,12 @@
-import { useMemo } from 'react';
-import { Award, Calendar, CalendarDays, CalendarRange, ThumbsUp } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  Award,
+  Calendar,
+  CalendarDays,
+  CalendarRange,
+  Sparkles,
+  ThumbsUp,
+} from 'lucide-react';
 import type { LikesLedgerEntry, Order, Persona, Unit } from '../types/domain';
 import { getDifficultyColor } from '../lib/constants';
 import { formatTaiwanDateTime, getTaiwanDateString } from '../lib/taiwanTime';
@@ -76,14 +83,16 @@ function buildPeriodStats(
 function LvDistributionChart({
   lvCounts,
   totalOrders,
-  title = 'LV 1～10 難度分布（比例）',
+  title = 'LV.1～10 比例分布',
+  compact = false,
 }: {
   lvCounts: number[];
   totalOrders: number;
   title?: string;
+  compact?: boolean;
 }) {
   return (
-    <div className="lv-chart-panel">
+    <div className={`lv-chart-panel${compact ? ' is-compact' : ''}`}>
       <div className="lv-chart-header">
         <span className="lv-chart-title">{title}</span>
         <span className="lv-chart-total mono">共 {totalOrders} 單</span>
@@ -93,7 +102,7 @@ function LvDistributionChart({
           const lv = idx + 1;
           const pct = totalOrders > 0 ? (count / totalOrders) * 100 : 0;
           const color = getDifficultyColor(lv);
-          const barHeightPct = count > 0 ? Math.max(8, Math.round(pct)) : 0;
+          const barHeightPct = count > 0 ? Math.max(10, Math.round(pct)) : 0;
           return (
             <div
               key={lv}
@@ -109,7 +118,7 @@ function LvDistributionChart({
                   style={{
                     height: `${barHeightPct}%`,
                     backgroundColor: color,
-                    boxShadow: count > 0 ? `0 0 10px ${color}55` : 'none',
+                    boxShadow: count > 0 ? `0 0 8px ${color}55` : 'none',
                   }}
                 />
               </div>
@@ -131,6 +140,8 @@ export function LikesLedgerView({
   ledger,
   embedded = false,
 }: LikesLedgerViewProps) {
+  const [todayYmd] = useState(() => getTaiwanDateString(new Date()));
+
   const unitById = useMemo(() => new Map(units.map((u) => [u.id, u])), [units]);
   const personaById = useMemo(
     () => new Map(personas.map((p) => [p.id, p])),
@@ -139,9 +150,9 @@ export function LikesLedgerView({
   const orderById = useMemo(() => new Map(orders.map((o) => [o.id, o])), [orders]);
 
   const timeBounds = useMemo(() => {
-    const todayYmd = getTaiwanDateString(new Date());
     const [yearStr, monthStr, dayStr] = todayYmd.split('-');
     const monthPrefix = `${yearStr}-${monthStr}`;
+    const yearPrefix = `${yearStr}-`;
     const week = getTaiwanWeekRange(todayYmd);
     return {
       todayYmd,
@@ -151,8 +162,10 @@ export function LikesLedgerView({
       weekLabel: week.label,
       monthPrefix,
       monthLabel: `${yearStr} 年 ${Number(monthStr)} 月`,
+      yearPrefix,
+      yearLabel: `${yearStr} 年`,
     };
-  }, []);
+  }, [todayYmd]);
 
   const totals = useMemo(() => {
     let base = 0;
@@ -166,7 +179,7 @@ export function LikesLedgerView({
     return { base, bonus, total };
   }, [ledger]);
 
-  const { overallStats, dayStats, weekStats, monthStats } = useMemo(() => {
+  const { overallStats, dayStats, weekStats, monthStats, yearStats } = useMemo(() => {
     const completedOrders = orders.filter(
       (o) => !o.deletedAt && o.status === 'completed',
     );
@@ -174,6 +187,7 @@ export function LikesLedgerView({
     const dayOrders: Order[] = [];
     const weekOrders: Order[] = [];
     const monthOrders: Order[] = [];
+    const yearOrders: Order[] = [];
 
     for (const order of completedOrders) {
       const refIso = order.endedAt ?? order.createdAt;
@@ -183,11 +197,13 @@ export function LikesLedgerView({
         weekOrders.push(order);
       }
       if (ymd.startsWith(timeBounds.monthPrefix)) monthOrders.push(order);
+      if (ymd.startsWith(timeBounds.yearPrefix)) yearOrders.push(order);
     }
 
     const dayLedger: LikesLedgerEntry[] = [];
     const weekLedger: LikesLedgerEntry[] = [];
     const monthLedger: LikesLedgerEntry[] = [];
+    const yearLedger: LikesLedgerEntry[] = [];
 
     for (const entry of ledger) {
       const ymd = getTaiwanDateString(new Date(entry.awardedAt));
@@ -196,6 +212,7 @@ export function LikesLedgerView({
         weekLedger.push(entry);
       }
       if (ymd.startsWith(timeBounds.monthPrefix)) monthLedger.push(entry);
+      if (ymd.startsWith(timeBounds.yearPrefix)) yearLedger.push(entry);
     }
 
     return {
@@ -203,6 +220,7 @@ export function LikesLedgerView({
       dayStats: buildPeriodStats(dayOrders, dayLedger),
       weekStats: buildPeriodStats(weekOrders, weekLedger),
       monthStats: buildPeriodStats(monthOrders, monthLedger),
+      yearStats: buildPeriodStats(yearOrders, yearLedger),
     };
   }, [orders, ledger, timeBounds]);
 
@@ -255,9 +273,40 @@ export function LikesLedgerView({
     [ledger],
   );
 
+  const periodCards = [
+    {
+      key: 'day',
+      title: '當日結算',
+      tag: `今日 ${timeBounds.todayLabel}`,
+      icon: <Calendar size={14} style={{ color: '#5eb8cc' }} />,
+      stats: dayStats,
+    },
+    {
+      key: 'week',
+      title: '本週結算',
+      tag: `週一～日 · ${timeBounds.weekLabel}`,
+      icon: <CalendarRange size={14} style={{ color: '#4ea885' }} />,
+      stats: weekStats,
+    },
+    {
+      key: 'month',
+      title: '本月結算',
+      tag: timeBounds.monthLabel,
+      icon: <CalendarDays size={14} style={{ color: '#e8a84e' }} />,
+      stats: monthStats,
+    },
+    {
+      key: 'year',
+      title: '當年結算',
+      tag: timeBounds.yearLabel,
+      icon: <Sparkles size={14} style={{ color: '#b794e6' }} />,
+      stats: yearStats,
+    },
+  ];
+
   return (
     <section
-      className="stack-lg settlement-dashboard"
+      className="settlement-dashboard"
       aria-labelledby={embedded ? undefined : 'ledger-heading'}
     >
       {!embedded && (
@@ -268,175 +317,104 @@ export function LikesLedgerView({
               結算與讚數帳本
             </h1>
             <p className="page-subtitle">
-              完整紀錄累計、當日、本週與本月的結算成果，以及每位分身送出的讚數貢獻。
+              完整紀錄累計、當日、本週、本月與當年的結算成果，以及每位分身送出的讚數貢獻。
             </p>
           </div>
         </div>
       )}
 
-      {/* 1. Overall Settlement Summary + LV 1~10 Proportional Bar Chart */}
-      <div className="settlement-section-card settlement-overall-card">
-        <div className="settlement-section-head">
-          <div className="settlement-section-title">
-            <Award size={17} style={{ color: '#e8a84e' }} />
-            <span>累計總結算</span>
+      {/* Above-the-fold compact summary: Overall (3 KPIs + Chart) + 2x2 (Day / Week / Month / Year) */}
+      <div className="settlement-above-fold">
+        {/* 1. Overall Settlement (3 KPIs: Total Likes w/ base+bonus subtext, Completed Count, Total LV + LV Chart) */}
+        <div className="settlement-section-card settlement-overall-card">
+          <div className="settlement-section-head">
+            <div className="settlement-section-title">
+              <Award size={15} style={{ color: '#e8a84e' }} />
+              <span>累計總結算</span>
+            </div>
+            <span className="settlement-period-tag mono">ALL TIME</span>
           </div>
-          <span className="settlement-period-tag mono">ALL TIME</span>
+          <div className="settlement-split-grid">
+            <div className="settlement-overall-metrics-3">
+              <div className="metric-box settlement-metric-compact">
+                <div className="metric-box-label">總獲得讚數</div>
+                <div className="metric-box-value amber" id="ledger-total-likes">
+                  👍 {totals.total.toLocaleString()}
+                </div>
+                <div className="settlement-likes-sub mono">
+                  <span style={{ color: 'var(--accent-cyan)' }}>
+                    基本 {totals.base.toLocaleString()}
+                  </span>
+                  <span> · </span>
+                  <span style={{ color: 'var(--accent-emerald)' }}>
+                    額外 +{totals.bonus.toLocaleString()}
+                  </span>
+                </div>
+              </div>
+              <div className="metric-box settlement-metric-compact">
+                <div className="metric-box-label">已結案領讚筆數</div>
+                <div className="metric-box-value">{ledger.length}</div>
+              </div>
+              <div className="metric-box settlement-metric-compact">
+                <div className="metric-box-label">總解決訂單 LV</div>
+                <div className="metric-box-value settlement-lv-value">
+                  LV.{overallStats.totalLv.toLocaleString()}
+                </div>
+              </div>
+            </div>
+            <LvDistributionChart
+              lvCounts={overallStats.lvCounts}
+              totalOrders={overallStats.orderCount}
+              title="累計 LV.1～10 比例分布"
+              compact
+            />
+          </div>
         </div>
-        <div className="settlement-split-grid">
-          <div className="settlement-overall-metrics">
-            <div className="metric-box">
-              <div className="metric-box-label">總獲得讚數</div>
-              <div className="metric-box-value amber" id="ledger-total-likes">
-                👍 {totals.total.toLocaleString()}
+
+        {/* 2. 2x2 Grid: Top-Left Day, Top-Right Week, Bottom-Left Month, Bottom-Right Year */}
+        <div className="settlement-2x2-grid">
+          {periodCards.map((card) => (
+            <div
+              key={card.key}
+              className="settlement-section-card settlement-quad-card"
+            >
+              <div className="settlement-section-head">
+                <div className="settlement-section-title">
+                  {card.icon}
+                  <span>{card.title}</span>
+                </div>
+                <span className="settlement-period-tag mono">{card.tag}</span>
               </div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">任務基本讚（未扣減保護）</div>
-              <div className="metric-box-value cyan">
-                {totals.base.toLocaleString()}
+              <div className="settlement-quad-metrics">
+                <div className="metric-box settlement-metric-mini">
+                  <div className="metric-box-label">結案訂單</div>
+                  <div className="metric-box-value">{card.stats.orderCount}</div>
+                </div>
+                <div className="metric-box settlement-metric-mini">
+                  <div className="metric-box-label">獲得讚數</div>
+                  <div className="metric-box-value amber">
+                    👍 {card.stats.totalLikes.toLocaleString()}
+                  </div>
+                </div>
+                <div className="metric-box settlement-metric-mini">
+                  <div className="metric-box-label">總 LV</div>
+                  <div className="metric-box-value settlement-lv-value">
+                    LV.{card.stats.totalLv.toLocaleString()}
+                  </div>
+                </div>
               </div>
+              <LvDistributionChart
+                lvCounts={card.stats.lvCounts}
+                totalOrders={card.stats.orderCount}
+                title="LV.1～10 比例分布"
+                compact
+              />
             </div>
-            <div className="metric-box">
-              <div className="metric-box-label">額外獎勵讚（提早／遞減獎勵）</div>
-              <div className="metric-box-value emerald">
-                {totals.bonus.toLocaleString()}
-              </div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">已結案領讚筆數</div>
-              <div className="metric-box-value">{ledger.length}</div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">總解決訂單 LV</div>
-              <div className="metric-box-value settlement-lv-value">
-                LV.{overallStats.totalLv.toLocaleString()}
-              </div>
-            </div>
-          </div>
-          <LvDistributionChart
-            lvCounts={overallStats.lvCounts}
-            totalOrders={overallStats.orderCount}
-            title="累計 LV.1～10 比例分布"
-          />
+          ))}
         </div>
       </div>
 
-      {/* 2. Today Settlement */}
-      <div className="settlement-section-card">
-        <div className="settlement-section-head">
-          <div className="settlement-section-title">
-            <Calendar size={16} style={{ color: '#5eb8cc' }} />
-            <span>當日結算</span>
-          </div>
-          <span className="settlement-period-tag mono">
-            今日 {timeBounds.todayLabel}
-          </span>
-        </div>
-        <div className="settlement-split-grid">
-          <div className="settlement-period-metrics">
-            <div className="metric-box">
-              <div className="metric-box-label">當日結案訂單數</div>
-              <div className="metric-box-value">{dayStats.orderCount}</div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">當日獲得讚數</div>
-              <div className="metric-box-value amber">
-                👍 {dayStats.totalLikes.toLocaleString()}
-              </div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">當日訂單總 LV</div>
-              <div className="metric-box-value settlement-lv-value">
-                LV.{dayStats.totalLv.toLocaleString()}
-              </div>
-            </div>
-          </div>
-          <LvDistributionChart
-            lvCounts={dayStats.lvCounts}
-            totalOrders={dayStats.orderCount}
-            title="當日 LV.1～10 比例分布"
-          />
-        </div>
-      </div>
-
-      {/* 3. This Week Settlement (Mon ~ Sun) */}
-      <div className="settlement-section-card">
-        <div className="settlement-section-head">
-          <div className="settlement-section-title">
-            <CalendarRange size={16} style={{ color: '#4ea885' }} />
-            <span>本週結算</span>
-          </div>
-          <span className="settlement-period-tag mono">
-            週一～週日 · {timeBounds.weekLabel}
-          </span>
-        </div>
-        <div className="settlement-split-grid">
-          <div className="settlement-period-metrics">
-            <div className="metric-box">
-              <div className="metric-box-label">本週結案訂單數</div>
-              <div className="metric-box-value">{weekStats.orderCount}</div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">本週獲得讚數</div>
-              <div className="metric-box-value amber">
-                👍 {weekStats.totalLikes.toLocaleString()}
-              </div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">本週訂單總 LV</div>
-              <div className="metric-box-value settlement-lv-value">
-                LV.{weekStats.totalLv.toLocaleString()}
-              </div>
-            </div>
-          </div>
-          <LvDistributionChart
-            lvCounts={weekStats.lvCounts}
-            totalOrders={weekStats.orderCount}
-            title="本週 LV.1～10 比例分布"
-          />
-        </div>
-      </div>
-
-      {/* 4. This Month Settlement */}
-      <div className="settlement-section-card">
-        <div className="settlement-section-head">
-          <div className="settlement-section-title">
-            <CalendarDays size={16} style={{ color: '#e8a84e' }} />
-            <span>本月結算</span>
-          </div>
-          <span className="settlement-period-tag mono">
-            {timeBounds.monthLabel}
-          </span>
-        </div>
-        <div className="settlement-split-grid">
-          <div className="settlement-period-metrics">
-            <div className="metric-box">
-              <div className="metric-box-label">本月結案訂單數</div>
-              <div className="metric-box-value">{monthStats.orderCount}</div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">本月獲得讚數</div>
-              <div className="metric-box-value amber">
-                👍 {monthStats.totalLikes.toLocaleString()}
-              </div>
-            </div>
-            <div className="metric-box">
-              <div className="metric-box-label">本月訂單總 LV</div>
-              <div className="metric-box-value settlement-lv-value">
-                LV.{monthStats.totalLv.toLocaleString()}
-              </div>
-            </div>
-          </div>
-          <LvDistributionChart
-            lvCounts={monthStats.lvCounts}
-            totalOrders={monthStats.orderCount}
-            title="本月 LV.1～10 比例分布"
-          />
-        </div>
-      </div>
-
-      {/* 5. Per-Persona Attribution */}
+      {/* Below the fold: Per-Persona Attribution & Full Likes Ledger */}
       <div className="panel">
         <h2 className="panel-title">各分身給讚貢獻明細</h2>
         {personaBreakdown.length === 0 ? (
@@ -528,7 +506,6 @@ export function LikesLedgerView({
         )}
       </div>
 
-      {/* 6. Full Likes Ledger */}
       <div className="panel">
         <h2 className="panel-title">完整領讚流水帳</h2>
         {sortedLedger.length === 0 ? (
